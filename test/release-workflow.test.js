@@ -117,4 +117,80 @@ test("GitHub Actions Pages Deploy Workflow Suite (.github/workflows/deploy.yml)"
     assert.ok(scriptContent.includes("version.json"), "Synchronizer must generate version.json");
     assert.ok(scriptContent.includes("git log"), "Synchronizer must extract git log history");
   });
+
+  function extractIndentedBlock(yaml, headerPattern, childIndentSpaces) {
+    const lines = yaml.split(/\r?\n/);
+    const startIdx = lines.findIndex((line) => headerPattern.test(line));
+    if (startIdx === -1) return null;
+
+    const blockLines = [];
+    const siblingOrParentRe = new RegExp(`^\\s{0,${childIndentSpaces - 1}}\\S`);
+    for (let i = startIdx + 1; i < lines.length; i++) {
+      const line = lines[i];
+      if (line.trim() !== "" && siblingOrParentRe.test(line)) {
+        break;
+      }
+      blockLines.push(line);
+    }
+    return blockLines.join("\n");
+  }
+
+  await t.test("Deploy workflow separates build and deploy jobs with needs: build", () => {
+    const jobsBlock = extractIndentedBlock(content, /^jobs:\s*$/, 2);
+    assert.ok(jobsBlock !== null, "Workflow must define a jobs: section");
+
+    const buildBlock = extractIndentedBlock(content, /^  build:\s*$/, 4);
+    const deployBlock = extractIndentedBlock(content, /^  deploy:\s*$/, 4);
+    assert.ok(buildBlock !== null, "Workflow must define a 'build' job under jobs:");
+    assert.ok(deployBlock !== null, "Workflow must define a 'deploy' job under jobs:");
+
+    assert.match(
+      deployBlock,
+      /^\s+needs:\s*build\b/m,
+      "deploy job must declare 'needs: build'"
+    );
+    assert.ok(
+      buildBlock.includes("actions/upload-pages-artifact"),
+      "build job must run actions/upload-pages-artifact"
+    );
+    assert.ok(
+      !deployBlock.includes("actions/upload-pages-artifact"),
+      "deploy job must not run actions/upload-pages-artifact so re-runs do not upload duplicate artifacts"
+    );
+    assert.ok(
+      deployBlock.includes("actions/deploy-pages"),
+      "deploy job must run actions/deploy-pages"
+    );
+    assert.ok(
+      !buildBlock.includes("actions/deploy-pages"),
+      "build job must not run actions/deploy-pages"
+    );
+  });
+
+  await t.test("Deploy workflow disables cancel-in-progress under concurrency", () => {
+    const concurrencyBlock = extractIndentedBlock(content, /^concurrency:\s*$/, 2);
+    assert.ok(concurrencyBlock !== null, "Workflow must define a concurrency: block");
+    assert.match(
+      concurrencyBlock,
+      /^\s+cancel-in-progress:\s*false\b/m,
+      "concurrency must set cancel-in-progress: false"
+    );
+  });
+
+  await t.test("Deploy workflow retains required permissions and deploy environment", () => {
+    const permissionsBlock = extractIndentedBlock(content, /^permissions:\s*$/, 2);
+    assert.ok(permissionsBlock !== null, "Workflow must define a permissions: block");
+    assert.match(permissionsBlock, /^\s+contents:\s*read\b/m, "permissions must include contents: read");
+    assert.match(permissionsBlock, /^\s+pages:\s*write\b/m, "permissions must include pages: write");
+    assert.match(permissionsBlock, /^\s+id-token:\s*write\b/m, "permissions must include id-token: write");
+
+    const deployBlock = extractIndentedBlock(content, /^  deploy:\s*$/, 4);
+    assert.ok(deployBlock !== null, "Workflow must define a 'deploy' job");
+    assert.match(deployBlock, /^\s+environment:\s*$/m, "deploy job must declare environment:");
+    assert.match(deployBlock, /^\s+name:\s*github-pages\b/m, "deploy environment must use github-pages");
+    assert.ok(
+      deployBlock.includes("url: ${{ steps.deployment.outputs.page_url }}"),
+      "deploy environment must expose steps.deployment.outputs.page_url"
+    );
+  });
 });
