@@ -266,4 +266,198 @@ describe('PWA Diagnostics & State Collector Suite', () => {
     assert.doesNotMatch(source, /^\s*import\b/m, 'diagnostic-log.js must contain zero import declarations');
     assert.doesNotMatch(source, /\bimport\s*\(/, 'diagnostic-log.js must contain zero dynamic imports');
   });
+
+  it('captureDiagnostics resolves radio and local playbackState without relying on isPaused', async () => {
+    const station = { id: 'somafm', name: 'SomaFM Groove Salad' };
+    const track = { id: 't1', title: 'Track 1' };
+
+    const cases = [
+      {
+        name: 'radio connecting with isPlaying false and undefined isPaused',
+        engine: { isRadio: true, isPlaying: false, streamState: 'connecting', _isStopped: false, currentStation: station },
+        expected: 'Connecting'
+      },
+      {
+        name: 'radio reconnecting',
+        engine: { isRadio: true, isPlaying: false, streamState: 'reconnecting', _isStopped: false, currentStation: station },
+        expected: 'Reconnecting'
+      },
+      {
+        name: 'radio buffering',
+        engine: { isRadio: true, isPlaying: true, streamState: 'buffering', _isStopped: false, currentStation: station },
+        expected: 'Buffering'
+      },
+      {
+        name: 'radio error',
+        engine: { isRadio: true, isPlaying: false, streamState: 'error', _isStopped: false, currentStation: station },
+        expected: 'Error'
+      },
+      {
+        name: 'radio playing',
+        engine: { isRadio: true, isPlaying: true, streamState: 'playing', _isStopped: false, currentStation: station },
+        expected: 'Playing'
+      },
+      {
+        name: 'radio paused (idle, not stopped, station present)',
+        engine: { isRadio: true, isPlaying: false, streamState: 'idle', _isStopped: false, currentStation: station },
+        expected: 'Paused'
+      },
+      {
+        name: 'radio stopped via _isStopped',
+        engine: { isRadio: true, isPlaying: false, streamState: 'idle', _isStopped: true, currentStation: station },
+        expected: 'Stopped'
+      },
+      {
+        name: 'radio stopped via missing currentStation',
+        engine: { isRadio: true, isPlaying: false, streamState: 'idle', _isStopped: false, currentStation: null },
+        expected: 'Stopped'
+      },
+      {
+        name: 'local playing',
+        engine: { isRadio: false, isPlaying: true, _isStopped: false, currentTrack: track },
+        expected: 'Playing'
+      },
+      {
+        name: 'local paused',
+        engine: { isRadio: false, isPlaying: false, _isStopped: false, currentTrack: track },
+        expected: 'Paused'
+      },
+      {
+        name: 'local stopped via _isStopped',
+        engine: { isRadio: false, isPlaying: false, _isStopped: true, currentTrack: track },
+        expected: 'Stopped'
+      },
+      {
+        name: 'local stopped via missing currentTrack',
+        engine: { isRadio: false, isPlaying: false, _isStopped: false, currentTrack: null },
+        expected: 'Stopped'
+      }
+    ];
+
+    for (const testCase of cases) {
+      const diag = await captureDiagnostics({ db: null, audioEngine: testCase.engine });
+      assert.equal(diag.audio.playbackState, testCase.expected, `Failed case: ${testCase.name}`);
+    }
+  });
+
+  it('captureDiagnostics captures sanitized activeAudio pipeline telemetry without exposing src or currentSrc', async () => {
+    const diagAbsent = await captureDiagnostics({
+      db: null,
+      audioEngine: { isRadio: false, isPlaying: false, activePlayer: 'A', isUsingRadioFallback: false }
+    });
+    assert.equal(diagAbsent.audio.isUsingRadioFallback, false);
+    assert.equal(diagAbsent.audio.activePlayer, 'A');
+    assert.equal(diagAbsent.audio.activeAudio, null);
+
+    const diagNullAudio = await captureDiagnostics({
+      db: null,
+      audioEngine: {
+        isRadio: true,
+        isPlaying: false,
+        isUsingRadioFallback: true,
+        activePlayer: 'B',
+        getActiveAudio: () => null
+      }
+    });
+    assert.equal(diagNullAudio.audio.isUsingRadioFallback, true);
+    assert.equal(diagNullAudio.audio.activePlayer, 'B');
+    assert.equal(diagNullAudio.audio.activeAudio, null);
+
+    const longMessage = 'E'.repeat(250);
+    const mockEl = {
+      readyState: 2,
+      networkState: 3,
+      paused: true,
+      crossOrigin: 'anonymous',
+      src: 'https://private.example.com/secret-token-url.mp3?auth=xyz',
+      currentSrc: 'blob:http://localhost:3000/private-blob-id',
+      error: { code: 4, message: longMessage }
+    };
+
+    const diagWithAudio = await captureDiagnostics({
+      db: null,
+      audioEngine: {
+        isRadio: true,
+        isPlaying: false,
+        streamState: 'error',
+        isUsingRadioFallback: true,
+        activePlayer: 'A',
+        getActiveAudio: () => mockEl
+      }
+    });
+
+    assert.equal(diagWithAudio.audio.isUsingRadioFallback, true);
+    assert.equal(diagWithAudio.audio.activePlayer, 'A');
+    assert.deepEqual(diagWithAudio.audio.activeAudio, {
+      readyState: 2,
+      networkState: 3,
+      paused: true,
+      crossOrigin: 'anonymous',
+      errorCode: 4,
+      errorMessage: 'E'.repeat(200)
+    });
+    assert.equal('src' in diagWithAudio.audio.activeAudio, false);
+    assert.equal('currentSrc' in diagWithAudio.audio.activeAudio, false);
+    const serialized = formatDiagnosticsJson(diagWithAudio);
+    assert.equal(serialized.includes('secret-token-url'), false);
+    assert.equal(serialized.includes('private-blob-id'), false);
+  });
+
+  it('formatDiagnosticsMarkdown includes Audio Pipeline row in Summary Metrics before Raw Diagnostic Payload', async () => {
+    const diagWithError = await captureDiagnostics({
+      db: null,
+      audioEngine: {
+        isRadio: true,
+        isPlaying: false,
+        streamState: 'error',
+        isUsingRadioFallback: true,
+        activePlayer: 'B',
+        getActiveAudio: () => ({
+          readyState: 1,
+          networkState: 3,
+          paused: true,
+          crossOrigin: null,
+          error: { code: 4, message: 'MEDIA_ERR_SRC_NOT_SUPPORTED' }
+        })
+      }
+    });
+
+    const mdWithError = formatDiagnosticsMarkdown(diagWithError);
+    const summarySection = mdWithError.split('### Raw Diagnostic Payload')[0];
+    assert.ok(summarySection.includes('### Summary Metrics'));
+    assert.ok(summarySection.includes('| **Audio Pipeline** |'), 'Summary Metrics must contain Audio Pipeline row');
+    assert.ok(summarySection.includes('B'), 'Audio Pipeline row must display activePlayer');
+    assert.ok(summarySection.includes('Yes'), 'Audio Pipeline row must display fallback status');
+    assert.ok(summarySection.includes('readyState=1'));
+    assert.ok(summarySection.includes('networkState=3'));
+    assert.ok(summarySection.includes('paused=true'));
+    assert.ok(summarySection.includes('crossOrigin=null'));
+    assert.ok(summarySection.includes('errorCode=4'));
+
+    const diagNoError = await captureDiagnostics({
+      db: null,
+      audioEngine: {
+        isRadio: false,
+        isPlaying: true,
+        isUsingRadioFallback: false,
+        activePlayer: 'A',
+        getActiveAudio: () => ({
+          readyState: 4,
+          networkState: 1,
+          paused: false,
+          crossOrigin: 'anonymous',
+          error: null
+        })
+      }
+    });
+
+    const mdNoError = formatDiagnosticsMarkdown(diagNoError);
+    const summaryNoError = mdNoError.split('### Raw Diagnostic Payload')[0];
+    assert.ok(summaryNoError.includes('| **Audio Pipeline** |'));
+    assert.ok(summaryNoError.includes('readyState=4'));
+    assert.ok(summaryNoError.includes('networkState=1'));
+    assert.ok(summaryNoError.includes('paused=false'));
+    assert.ok(summaryNoError.includes('crossOrigin=anonymous'));
+    assert.equal(summaryNoError.includes('errorCode='), false, 'errorCode should be omitted when null');
+  });
 });

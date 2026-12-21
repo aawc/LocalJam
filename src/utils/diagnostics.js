@@ -58,6 +58,62 @@ export function detectDisplayMode() {
 }
 
 /**
+ * Resolves the human-readable playback state from the audio engine without relying on
+ * deprecated or nonexistent properties.
+ * @param {object|null|undefined} audioEngine
+ * @returns {'Connecting'|'Reconnecting'|'Buffering'|'Error'|'Playing'|'Paused'|'Stopped'}
+ */
+function resolvePlaybackState(audioEngine) {
+  if (!audioEngine) return 'Stopped';
+  if (audioEngine.isRadio) {
+    switch (audioEngine.streamState) {
+      case 'connecting':
+        return 'Connecting';
+      case 'reconnecting':
+        return 'Reconnecting';
+      case 'buffering':
+        return 'Buffering';
+      case 'error':
+        return 'Error';
+      default:
+        break;
+    }
+    if (audioEngine.isPlaying) return 'Playing';
+    if (!audioEngine._isStopped && audioEngine.currentStation) return 'Paused';
+    return 'Stopped';
+  }
+  if (audioEngine.isPlaying) return 'Playing';
+  if (!audioEngine._isStopped && audioEngine.currentTrack) return 'Paused';
+  return 'Stopped';
+}
+
+/**
+ * Extracts sanitized telemetry from the active HTMLAudioElement without exposing src/currentSrc.
+ * @param {object|null|undefined} audioEngine
+ * @returns {{
+ *   readyState: number|null,
+ *   networkState: number|null,
+ *   paused: boolean|null,
+ *   crossOrigin: string|null,
+ *   errorCode: number|null,
+ *   errorMessage: string|null
+ * }|null}
+ */
+function extractActiveAudioTelemetry(audioEngine) {
+  if (typeof audioEngine?.getActiveAudio !== 'function') return null;
+  const el = audioEngine.getActiveAudio();
+  if (!el) return null;
+  return {
+    readyState: typeof el.readyState === 'number' ? el.readyState : null,
+    networkState: typeof el.networkState === 'number' ? el.networkState : null,
+    paused: typeof el.paused === 'boolean' ? el.paused : null,
+    crossOrigin: el.crossOrigin ?? null,
+    errorCode: typeof el.error?.code === 'number' ? el.error.code : null,
+    errorMessage: el.error?.message ? String(el.error.message).slice(0, 200) : null
+  };
+}
+
+/**
  * Captures comprehensive PWA local state across storage, audio, Service Worker, and environment.
  *
  * @param {{
@@ -116,11 +172,14 @@ export async function captureDiagnostics(deps = {}) {
     },
     audio: {
       source: audioEngine?.isRadio ? 'Radio' : 'Local',
-      playbackState: audioEngine?.isPlaying ? 'Playing' : (audioEngine?.isPaused ? 'Paused' : 'Stopped'),
+      playbackState: resolvePlaybackState(audioEngine),
       audioContextState: audioEngine?.audioCtx?.state || 'not_initialized',
       sampleRate: audioEngine?.audioCtx?.sampleRate || null,
       volume: typeof audioEngine?.volume === 'number' ? `${Math.round(audioEngine.volume * 100)}%` : '100%',
       muted: Boolean(audioEngine?.muted),
+      isUsingRadioFallback: Boolean(audioEngine?.isUsingRadioFallback),
+      activePlayer: audioEngine?.activePlayer || null,
+      activeAudio: extractActiveAudioTelemetry(audioEngine),
       equalizer: {
         preset: equalizer?.currentPreset || 'Flat',
         isCustom: Array.isArray(equalizer?.gains) ? equalizer.gains.some((g) => g !== 0) : false,
@@ -302,6 +361,12 @@ export function formatDiagnosticsMarkdown(diag, userNotes = '') {
   const appVer = diag.app?.version || 'unknown';
   const remoteVer = diag.app?.remoteVersion || 'synced';
 
+  const activeAudio = diag.audio?.activeAudio;
+  const activeAudioSummary = activeAudio
+    ? `readyState=${activeAudio.readyState ?? 'null'}, networkState=${activeAudio.networkState ?? 'null'}, paused=${activeAudio.paused ?? 'null'}, crossOrigin=${activeAudio.crossOrigin ?? 'null'}${activeAudio.errorCode != null ? `, errorCode=${activeAudio.errorCode}` : ''}`
+    : 'activeAudio=none';
+  const audioPipelineStr = `Player: ${diag.audio?.activePlayer || 'none'}, Radio Fallback: ${diag.audio?.isUsingRadioFallback ? 'Yes' : 'No'} (${activeAudioSummary})`;
+
   return `## LocalJam Diagnostic Report
 **Generated:** \`${diag.timestamp || new Date().toISOString()}\`  
 **App Version (Local Bundle):** \`${appVer}\`  
@@ -320,6 +385,7 @@ ${notesSection}### Summary Metrics
 | **Service Worker** | \`${swStatus}\` |
 | **SW Caches** | \`${(diag.serviceWorker?.caches || []).join(', ') || 'None'}\` |
 | **Audio Engine** | \`${diag.audio?.source || 'Local'}\` — \`${diag.audio?.playbackState || 'Stopped'}\` (AudioContext: \`${diag.audio?.audioContextState || 'idle'}\`) |
+| **Audio Pipeline** | \`${audioPipelineStr}\` |
 | **Now Playing** | \`${nowPlaying}\` |
 | **Volume & EQ** | \`${diag.audio?.volume || '100%'}\` (Muted: \`${diag.audio?.muted ? 'Yes' : 'No'}\`, Preset: \`${diag.audio?.equalizer?.preset || 'Flat'}\`) |
 | **Update Alerts** | \`${diag.notifications?.supported ? `[${(diag.notifications.permission || 'default').toUpperCase()}]` : '[NOT SUPPORTED]'}\` |
