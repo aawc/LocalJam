@@ -549,6 +549,20 @@ test('Audio Engine State & Control Suite', async (t) => {
     setAttribute() {}
   }
 
+  async function withRefTimeout(promise, ms, label) {
+    let safetyTimer;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise((_, reject) => {
+          safetyTimer = setTimeout(() => reject(new Error(`${label} exceeded ${ms}ms safety timeout`)), ms);
+        })
+      ]);
+    } finally {
+      clearTimeout(safetyTimer);
+    }
+  }
+
   function createMockClock() {
     const origSetTimeout = globalThis.setTimeout;
     const origClearTimeout = globalThis.clearTimeout;
@@ -2829,7 +2843,11 @@ test('Audio Engine State & Control Suite', async (t) => {
       streamUrl: 'https://stream.example.org/live.mp3?token=secret&quality=high'
     };
 
-    await engine.playRadio(station);
+    await withRefTimeout(
+      engine.playRadio(station),
+      2000,
+      'Direct radio fallback getRetryStreamUrl'
+    );
 
     assert.equal(engine.isUsingRadioFallback, true);
     assert.equal(engine.streamState, 'playing');
@@ -2946,7 +2964,11 @@ test('Audio Engine State & Control Suite', async (t) => {
     engine.audioB.play = () => new Promise(() => {});
     const gen3 = ++engine.playbackGeneration;
     await assert.rejects(
-      () => engine._playWithConnectTimeout(engine.audioB, 25, gen3, 'Timeout stage'),
+      () => withRefTimeout(
+        engine._playWithConnectTimeout(engine.audioB, 25, gen3, 'Timeout stage'),
+        2000,
+        'connectTraces Timeout stage'
+      ),
       (err) => err.name === 'TimeoutError'
     );
     assert.equal(engine.connectTraces.length, 3);
@@ -3027,6 +3049,11 @@ test('Audio Engine State & Control Suite', async (t) => {
 
       if (mode === 'resolve') {
         await promise;
+      } else if (mode === 'timeout') {
+        await assert.rejects(
+          () => withRefTimeout(promise, 2000, 'cleanup-timeout'),
+          (err) => err.name === 'TimeoutError'
+        );
       } else {
         await assert.rejects(() => promise);
       }
@@ -3047,7 +3074,11 @@ test('Audio Engine State & Control Suite', async (t) => {
     // 1. Timeout classification
     engine.audioB.play = () => new Promise(() => {});
     engine.radioAudio.play = () => new Promise(() => {});
-    await engine.playRadio({ id: 'err_timeout', name: 'Timeout', streamUrl: 'https://stream.example.org/t.mp3' });
+    await withRefTimeout(
+      engine.playRadio({ id: 'err_timeout', name: 'Timeout', streamUrl: 'https://stream.example.org/t.mp3' }),
+      2000,
+      'lastConnectError timeout classification'
+    );
     assert.equal(engine.streamState, 'error');
     assert.ok(engine.lastConnectError);
     assert.equal(engine.lastConnectError.kind, 'timeout');
