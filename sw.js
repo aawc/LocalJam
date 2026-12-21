@@ -73,6 +73,7 @@ const APP_SHELL_ASSETS = [
   './src/metadata/wav.js',
   './src/metadata/filename-parser.js',
   './src/utils/sanitize.js',
+  './src/utils/diagnostic-log.js',
   './src/utils/diagnostics.js'
 ];
 

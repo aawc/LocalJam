@@ -4,6 +4,9 @@
 
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   captureDiagnostics,
   formatDiagnosticsMarkdown,
@@ -14,6 +17,10 @@ import {
   getDiagnosticErrors,
   clearDiagnosticErrors
 } from '../../src/utils/diagnostics.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT_DIR = path.resolve(__dirname, '../../');
 
 describe('PWA Diagnostics & State Collector Suite', () => {
   beforeEach(() => {
@@ -231,5 +238,32 @@ describe('PWA Diagnostics & State Collector Suite', () => {
     } finally {
       globalThis.Notification = prevNotif;
     }
+  });
+
+  it('re-exports diagnostic ring buffer from zero-dependency diagnostic-log.js leaf module', async () => {
+    const logModule = await import('../../src/utils/diagnostic-log.js');
+
+    assert.strictEqual(logModule.recordDiagnosticError, recordDiagnosticError);
+    assert.strictEqual(logModule.getDiagnosticErrors, getDiagnosticErrors);
+    assert.strictEqual(logModule.clearDiagnosticErrors, clearDiagnosticErrors);
+
+    logModule.recordDiagnosticError(new Error('Leaf module error'), 'Leaf context');
+    const viaDiagnostics = getDiagnosticErrors();
+    assert.equal(viaDiagnostics.length, 1);
+    assert.equal(viaDiagnostics[0].message, 'Leaf module error');
+    assert.equal(viaDiagnostics[0].context, 'Leaf context');
+
+    clearDiagnosticErrors();
+    assert.equal(logModule.getDiagnosticErrors().length, 0);
+
+    logModule.recordDiagnosticError('Second leaf error');
+    assert.equal(getDiagnosticErrors().length, 1);
+    logModule.clearDiagnosticErrors();
+    assert.equal(getDiagnosticErrors().length, 0);
+
+    const leafPath = path.join(ROOT_DIR, 'src', 'utils', 'diagnostic-log.js');
+    const source = fs.readFileSync(leafPath, 'utf8');
+    assert.doesNotMatch(source, /^\s*import\b/m, 'diagnostic-log.js must contain zero import declarations');
+    assert.doesNotMatch(source, /\bimport\s*\(/, 'diagnostic-log.js must contain zero dynamic imports');
   });
 });

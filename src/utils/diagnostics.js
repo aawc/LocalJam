@@ -10,46 +10,13 @@ import { audioEngine as defaultAudioEngine } from '../player/audio-engine.js';
 import { queueManager as defaultQueueManager } from '../player/queue.js';
 import { equalizer as defaultEqualizer } from '../player/equalizer.js';
 import { audioVisualizer as defaultVisualizer } from '../visualizer/visualizer.js';
+import {
+  recordDiagnosticError,
+  getDiagnosticErrors,
+  clearDiagnosticErrors
+} from './diagnostic-log.js';
 
-const MAX_ERROR_LOGS = 25;
-const errorLogRingBuffer = [];
-
-/**
- * Records a runtime diagnostic warning or error into an in-memory ring buffer.
- * @param {Error|string} error
- * @param {string} [context]
- */
-export function recordDiagnosticError(error, context = '') {
-  try {
-    const entry = {
-      timestamp: new Date().toISOString(),
-      message: error?.message || String(error),
-      name: error?.name || 'Error',
-      stack: error?.stack ? String(error.stack).slice(0, 300) : null,
-      context: context || null
-    };
-
-    errorLogRingBuffer.push(entry);
-    if (errorLogRingBuffer.length > MAX_ERROR_LOGS) {
-      errorLogRingBuffer.shift();
-    }
-  } catch (_) {}
-}
-
-/**
- * Returns a copy of recent recorded diagnostic errors.
- * @returns {Array<object>}
- */
-export function getDiagnosticErrors() {
-  return [...errorLogRingBuffer];
-}
-
-/**
- * Clears the diagnostic error ring buffer.
- */
-export function clearDiagnosticErrors() {
-  errorLogRingBuffer.length = 0;
-}
+export { recordDiagnosticError, getDiagnosticErrors, clearDiagnosticErrors };
 
 /**
  * Converts a byte count into a human-readable size string.

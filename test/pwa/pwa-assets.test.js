@@ -63,6 +63,7 @@ test('PWA - sw.js caches all declared app shell assets and excludes audio stream
 
   // Verify critical utilities and lifecycle handlers
   assert.ok(assetList.includes('./src/utils/sanitize.js'), 'Must precache ./src/utils/sanitize.js');
+  assert.ok(assetList.includes('./src/utils/diagnostic-log.js'), 'Must precache ./src/utils/diagnostic-log.js');
   assert.ok(!content.includes("then(() => self.skipWaiting())"), 'Must not automatically skipWaiting during install');
   assert.ok(content.includes("event.data.type === 'SKIP_WAITING'"), 'Must handle SKIP_WAITING message');
   assert.ok(content.includes("event.data?.type === 'GET_VERSION'"), 'Must handle GET_VERSION message');
