@@ -545,7 +545,7 @@ export function createStage(deps) {
     }
   }
 
-  function renderRadioStatusLine(streamState, isPlaying, bitrate) {
+  function renderRadioStatusLine(streamState, isPlaying, bitrate, lastConnectError) {
     let glyph = '●';
     let label = '[READY]';
     let colorVar = 'var(--text-secondary)';
@@ -563,9 +563,15 @@ export function createStage(deps) {
       label = '[RECONNECTING]';
       colorVar = 'var(--accent-amber)';
     } else if (streamState === 'error') {
-      glyph = '✖';
-      label = '[OFFLINE]';
-      colorVar = 'var(--accent-rose)';
+      if (lastConnectError?.kind === 'timeout') {
+        glyph = '▲';
+        label = '[TIMED OUT]';
+        colorVar = 'var(--accent-amber)';
+      } else {
+        glyph = '✖';
+        label = '[OFFLINE]';
+        colorVar = 'var(--accent-rose)';
+      }
     } else if (streamState === 'playing' && isPlaying) {
       glyph = '●';
       label = `[LIVE] · ${formatBitrate(bitrate)}`;
@@ -620,9 +626,10 @@ export function createStage(deps) {
     const currentTime = state.currentTime !== undefined ? state.currentTime : (audioEngine.currentTime || 0);
     const duration = (state.duration !== undefined && Number.isFinite(state.duration)) ? state.duration : (Number.isFinite(audioEngine.duration) ? audioEngine.duration : 0);
     const streamState = state.streamState !== undefined ? state.streamState : (audioEngine.streamState || 'idle');
+    const lastConnectError = state.lastConnectError !== undefined ? state.lastConnectError : audioEngine.lastConnectError;
 
     if (isRadio && streamState === 'error' && lastStreamState !== undefined && lastStreamState !== 'error') {
-      deps.onToast?.('[STREAM OFFLINE]');
+      deps.onToast?.(lastConnectError?.kind === 'timeout' ? '[CONNECT TIMED OUT]' : '[STREAM OFFLINE]');
     }
     lastStreamState = streamState;
     lastIsPlaying = isPlaying;
@@ -788,7 +795,7 @@ export function createStage(deps) {
       if (row4El.contains(timestampsContainer)) row4El.removeChild(timestampsContainer);
       if (!row4El.contains(radioStatusEl)) row4El.appendChild(radioStatusEl);
 
-      renderRadioStatusLine(streamState, isPlaying, station?.bitrate);
+      renderRadioStatusLine(streamState, isPlaying, station?.bitrate, lastConnectError);
     } else {
       if (row4El.contains(radioStatusEl)) row4El.removeChild(radioStatusEl);
       if (!row4El.contains(seekSlider)) row4El.appendChild(seekSlider);

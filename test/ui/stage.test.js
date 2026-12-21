@@ -211,6 +211,148 @@ describe('Stage Viewport Component (L0)', () => {
     stage.destroy();
   });
 
+  it('renders ▲ and [TIMED OUT] with [CONNECT TIMED OUT] toast when streamState is error and lastConnectError.kind is timeout', () => {
+    const toasts = [];
+    let registeredListener = null;
+
+    const mockStation = {
+      id: 'station-timeout-test',
+      name: 'Stream Timeout Test',
+      genre: 'Ambient',
+      country: 'US',
+      bitrate: '128'
+    };
+
+    const mockAudioEngine = {
+      isRadio: true,
+      isPlaying: false,
+      currentTrack: null,
+      currentStation: mockStation,
+      streamState: 'connecting',
+      lastConnectError: null,
+      subscribe: (listener) => {
+        registeredListener = listener;
+        return () => {};
+      },
+      setVolume: () => {},
+      togglePlay: () => {},
+      next: () => {},
+      previous: () => {}
+    };
+
+    const stage = createStage({
+      audioEngine: mockAudioEngine,
+      onOpenBrowse: () => {},
+      onOpenOverflow: () => {},
+      onPickFolder: async () => true,
+      onToggleSource: async () => {},
+      onToast: (msg) => {
+        toasts.push(msg);
+      }
+    });
+
+    container.appendChild(stage.element);
+    assert.deepEqual(toasts, [], 'No toast before error transition');
+
+    mockAudioEngine.lastConnectError = {
+      kind: 'timeout',
+      message: 'Connect timed out after 12000ms'
+    };
+    registeredListener?.({
+      isRadio: true,
+      isPlaying: false,
+      currentTrack: null,
+      currentStation: mockStation,
+      streamState: 'error',
+      volume: 0.8
+    });
+
+    const html = stage.element.innerHTML;
+    assert.ok(html.includes('▲'), 'Must display ▲ glyph for timeout error');
+    assert.ok(html.includes('[TIMED OUT]'), 'Must display [TIMED OUT] label for timeout error');
+    assert.ok(html.includes('var(--accent-amber)'), 'Must use var(--accent-amber) for timeout error');
+    assert.ok(!html.includes('[OFFLINE]'), 'Must NOT display [OFFLINE] for timeout error');
+    assert.deepEqual(toasts, ['[CONNECT TIMED OUT]'], 'Must emit [CONNECT TIMED OUT] toast upon timeout error transition');
+
+    stage.destroy();
+  });
+
+  it('preserves ✖, [OFFLINE], and [STREAM OFFLINE] toast for media, network, null, and absent lastConnectError', () => {
+    const errorCases = [
+      { kind: 'media', message: 'MEDIA_ELEMENT_ERROR' },
+      { kind: 'network', message: 'Network error' },
+      null,
+      undefined
+    ];
+
+    for (const errCase of errorCases) {
+      const toasts = [];
+      let registeredListener = null;
+
+      const mockStation = {
+        id: 'station-nontimeout-test',
+        name: 'Stream Non-Timeout Test',
+        genre: 'Electronic',
+        country: 'DE',
+        bitrate: '192'
+      };
+
+      const mockAudioEngine = {
+        isRadio: true,
+        isPlaying: false,
+        currentTrack: null,
+        currentStation: mockStation,
+        streamState: 'connecting',
+        lastConnectError: null,
+        subscribe: (listener) => {
+          registeredListener = listener;
+          return () => {};
+        },
+        setVolume: () => {},
+        togglePlay: () => {},
+        next: () => {},
+        previous: () => {}
+      };
+
+      const stage = createStage({
+        audioEngine: mockAudioEngine,
+        onOpenBrowse: () => {},
+        onOpenOverflow: () => {},
+        onPickFolder: async () => true,
+        onToggleSource: async () => {},
+        onToast: (msg) => {
+          toasts.push(msg);
+        }
+      });
+
+      container.appendChild(stage.element);
+
+      if (errCase === undefined) {
+        delete mockAudioEngine.lastConnectError;
+      } else {
+        mockAudioEngine.lastConnectError = errCase;
+      }
+
+      registeredListener?.({
+        isRadio: true,
+        isPlaying: false,
+        currentTrack: null,
+        currentStation: mockStation,
+        streamState: 'error',
+        volume: 0.8
+      });
+
+      const html = stage.element.innerHTML;
+      assert.ok(html.includes('✖'), `Must display ✖ glyph for error ${JSON.stringify(errCase)}`);
+      assert.ok(html.includes('[OFFLINE]'), `Must display [OFFLINE] label for error ${JSON.stringify(errCase)}`);
+      assert.ok(html.includes('var(--accent-rose)'), `Must use var(--accent-rose) for error ${JSON.stringify(errCase)}`);
+      assert.ok(!html.includes('[TIMED OUT]'), `Must NOT display [TIMED OUT] for error ${JSON.stringify(errCase)}`);
+      assert.deepEqual(toasts, ['[STREAM OFFLINE]'], `Must emit [STREAM OFFLINE] toast for error ${JSON.stringify(errCase)}`);
+
+      stage.destroy();
+    }
+  });
+
   it('renders radio station with streamState: playing and isPlaying: false as [READY], not [LIVE]', () => {
     const mockStation = {
       id: 'station-1',
