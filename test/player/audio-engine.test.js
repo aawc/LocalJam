@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { setupMockDom, teardownMockDom } from '../helpers/mock-dom.js';
 import { AudioEngine } from '../../src/player/audio-engine.js';
 import { queueManager } from '../../src/player/queue.js';
+import { getDiagnosticErrors, clearDiagnosticErrors } from '../../src/utils/diagnostic-log.js';
 
 test('Audio Engine State & Control Suite', async (t) => {
   await t.test('Initializes with default volume and inactive state', () => {
@@ -1604,10 +1605,14 @@ test('Audio Engine State & Control Suite', async (t) => {
     unsubscribe();
 
     assert.equal(
-      emittedStates.some((s) => s.streamState === 'idle' || s.isPlaying === false),
+      emittedStates.some((s) => s.streamState === 'idle'),
       false,
-      `Switch must not emit idle or isPlaying=false; emitted: ${JSON.stringify(emittedStates)}`
+      `Switch must not emit idle; emitted: ${JSON.stringify(emittedStates)}`
     );
+    const connectingIdx = emittedStates.findIndex((s) => s.isPlaying === false && s.streamState === 'connecting');
+    const playingIdx = emittedStates.findIndex((s) => s.isPlaying === true && s.streamState === 'playing');
+    assert.ok(connectingIdx !== -1, `Switch must emit { isPlaying: false, streamState: 'connecting' }; emitted: ${JSON.stringify(emittedStates)}`);
+    assert.ok(playingIdx > connectingIdx, `Switch must emit { isPlaying: true, streamState: 'playing' } after connecting; emitted: ${JSON.stringify(emittedStates)}`);
     assert.equal(engine.isUsingRadioFallback, true);
     assert.equal(engine.streamState, 'playing');
     assert.equal(engine.isPlaying, true);
@@ -1721,6 +1726,1071 @@ test('Audio Engine State & Control Suite', async (t) => {
     assert.equal(engine.isUsingRadioFallback, false);
     assert.equal(engine.isPlaying, false);
     assert.equal(engine.streamState, 'error');
+  });
+
+  await t.test('Web Audio play() timeout falls back cleanly to radioAudio, tears down nextAudio, and records diagnostic error', async () => {
+    clearDiagnosticErrors();
+    const engine = new AudioEngine({ webAudioConnectTimeoutMs: 30, directConnectTimeoutMs: 200 });
+    engine.audioA = new MockAudioElement();
+    engine.audioB = new MockAudioElement();
+    engine.radioAudio = new MockAudioElement();
+    engine.initAudioElements();
+
+    let audioBPauseCalled = false;
+    let audioBLoadCalled = false;
+    engine.audioB.pause = () => { audioBPauseCalled = true; };
+    engine.audioB.load = () => { audioBLoadCalled = true; };
+    engine.audioB.play = () => new Promise(() => {});
+
+    let radioPlayCalled = false;
+    engine.radioAudio.play = async () => {
+      radioPlayCalled = true;
+    };
+
+    const station = { id: 'timeout_1', name: 'Timeout Station', streamUrl: 'https://stream.example.org/hang.mp3' };
+    let safetyTimer;
+    try {
+      await Promise.race([
+        engine.playRadio(station),
+        new Promise((_, reject) => {
+          safetyTimer = setTimeout(() => reject(new Error('Test hung: Web Audio connect timeout did not fire')), 500);
+        })
+      ]);
+    } finally {
+      clearTimeout(safetyTimer);
+    }
+
+    assert.equal(radioPlayCalled, true, 'radioAudio.play must be called after Web Audio timeout');
+    assert.equal(engine.isUsingRadioFallback, true, 'isUsingRadioFallback must be true');
+    assert.equal(engine.isPlaying, true, 'isPlaying must be true');
+    assert.equal(engine.streamState, 'playing', 'streamState must be playing');
+    assert.equal(engine.connectTimer, null, 'connectTimer must be cleared');
+    assert.equal(engine.getActiveAudio(), engine.radioAudio, 'active audio must be radioAudio');
+    assert.equal(audioBPauseCalled, true, 'timed-out nextAudio must be paused during teardown');
+    assert.equal(audioBLoadCalled, true, 'timed-out nextAudio must be loaded/reset during teardown');
+    assert.equal(engine.audioB.src, '', 'timed-out nextAudio.src must be cleared');
+    assert.equal(engine.audioB.crossOrigin, null, 'timed-out nextAudio.crossOrigin must be cleared');
+
+    const errors = getDiagnosticErrors();
+    assert.equal(errors.length, 1, 'one diagnostic error must be recorded');
+    assert.equal(errors[0].context, 'AudioEngine:webAudioRadio');
+    assert.match(errors[0].message, /timed out|timeout/i);
+  });
+
+  await t.test('Pending Web Audio play() with DOM error event falls back immediately before timeout and cleans up temporary listener', async () => {
+    clearDiagnosticErrors();
+    const engine = new AudioEngine({ webAudioConnectTimeoutMs: 5000, directConnectTimeoutMs: 5000 });
+    engine.audioA = new MockAudioElement();
+    engine.audioB = new MockAudioElement();
+    engine.radioAudio = new MockAudioElement();
+    engine.initAudioElements();
+
+    const initialErrorCount = engine.audioB._listeners.get('error')?.size || 0;
+    const initialPlayingCount = engine.audioB._listeners.get('playing')?.size || 0;
+    const initialCanplayCount = engine.audioB._listeners.get('canplay')?.size || 0;
+
+    engine.audioB.play = () => {
+      queueMicrotask(() => {
+        engine.audioB.error = { code: 4, message: 'MEDIA_ERR_SRC_NOT_SUPPORTED' };
+        engine.audioB.dispatchEvent('error');
+      });
+      return new Promise(() => {});
+    };
+
+    let radioPlayCalled = false;
+    engine.radioAudio.play = async () => {
+      radioPlayCalled = true;
+    };
+
+    const startedAt = Date.now();
+    const station = { id: 'dom_err_race', name: 'DOM Error Race', streamUrl: 'https://stream.example.org/err.mp3' };
+    let safetyTimer;
+    try {
+      await Promise.race([
+        engine.playRadio(station),
+        new Promise((_, reject) => {
+          safetyTimer = setTimeout(() => reject(new Error('Test hung: DOM error race did not trigger immediate fallback')), 500);
+        })
+      ]);
+    } finally {
+      clearTimeout(safetyTimer);
+    }
+    const elapsedMs = Date.now() - startedAt;
+
+    assert.ok(elapsedMs < 1000, `Expected immediate fallback well before 5000ms timeout, took ${elapsedMs}ms`);
+    assert.equal(radioPlayCalled, true, 'radioAudio.play must be called immediately on DOM error');
+    assert.equal(engine.isUsingRadioFallback, true);
+    assert.equal(engine.streamState, 'playing');
+    assert.equal(engine.connectTimer, null);
+    assert.equal(engine.audioB._listeners.get('error')?.size || 0, initialErrorCount, 'temporary error listener must be removed');
+    assert.equal(engine.audioB._listeners.get('playing')?.size || 0, initialPlayingCount, 'temporary playing listener must be removed');
+    assert.equal(engine.audioB._listeners.get('canplay')?.size || 0, initialCanplayCount, 'temporary canplay listener must be removed');
+
+    const errors = getDiagnosticErrors();
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].context, 'AudioEngine:webAudioRadio');
+    assert.match(errors[0].message, /MEDIA_ERR_SRC_NOT_SUPPORTED/);
+  });
+
+  await t.test('Both Web Audio and radioAudio hanging times out sequentially, tears down radioAudio, records both errors, and enters error state', async () => {
+    clearDiagnosticErrors();
+    const engine = new AudioEngine({ webAudioConnectTimeoutMs: 30, directConnectTimeoutMs: 40 });
+    engine.audioA = new MockAudioElement();
+    engine.audioB = new MockAudioElement();
+    engine.radioAudio = new MockAudioElement();
+    engine.initAudioElements();
+
+    let radioPauseCalled = false;
+    let radioLoadCalled = false;
+    engine.radioAudio.pause = () => { radioPauseCalled = true; };
+    engine.radioAudio.load = () => { radioLoadCalled = true; };
+    engine.audioB.play = () => new Promise(() => {});
+    engine.radioAudio.play = () => new Promise(() => {});
+
+    const station = { id: 'both_hang', name: 'Both Hang', streamUrl: 'https://stream.example.org/dead-hang.mp3' };
+    let safetyTimer;
+    try {
+      await Promise.race([
+        engine.playRadio(station),
+        new Promise((_, reject) => {
+          safetyTimer = setTimeout(() => reject(new Error('Test hung: dual connect timeouts did not fire')), 500);
+        })
+      ]);
+    } finally {
+      clearTimeout(safetyTimer);
+    }
+
+    assert.equal(engine.isPlaying, false);
+    assert.equal(engine.streamState, 'error');
+    assert.equal(engine.isUsingRadioFallback, false);
+    assert.equal(engine.connectTimer, null);
+    assert.equal(radioPauseCalled, true, 'timed-out radioAudio must be paused during teardown');
+    assert.equal(radioLoadCalled, true, 'timed-out radioAudio must be loaded/reset during teardown');
+    assert.equal(engine.radioAudio.src, '', 'timed-out radioAudio.src must be cleared');
+
+    const errors = getDiagnosticErrors();
+    assert.equal(errors.length, 2, 'both Web Audio and direct fallback timeout errors must be recorded');
+    assert.equal(errors[0].context, 'AudioEngine:webAudioRadio');
+    assert.equal(errors[1].context, 'AudioEngine:directRadioFallback');
+  });
+
+  await t.test('Cancelling pending connect via pause(), stop(), playTrack(), or newer playRadio() clears connectTimer, listeners, and causes zero unhandledRejection', async () => {
+    const unhandledRejections = [];
+    const onUnhandled = (reason) => {
+      unhandledRejections.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      for (const action of ['pause', 'stop', 'playTrack', 'playRadio']) {
+        clearDiagnosticErrors();
+        const engine = new AudioEngine({ webAudioConnectTimeoutMs: 5000, directConnectTimeoutMs: 5000 });
+        engine.audioA = new MockAudioElement();
+        engine.audioB = new MockAudioElement();
+        engine.radioAudio = new MockAudioElement();
+        engine.initAudioElements();
+
+        const initialErrorCount = engine.audioB._listeners.get('error')?.size || 0;
+        const initialPlayingCount = engine.audioB._listeners.get('playing')?.size || 0;
+        const initialCanplayCount = engine.audioB._listeners.get('canplay')?.size || 0;
+
+        let resolvePlayStarted;
+        const playStarted = new Promise((resolve) => { resolvePlayStarted = resolve; });
+        let rejectAbandonedPlay;
+
+        engine.audioB.play = () => {
+          resolvePlayStarted();
+          return new Promise((_, reject) => {
+            rejectAbandonedPlay = reject;
+          });
+        };
+        engine.audioA.play = async () => {};
+
+        const station1 = { id: 'pending_1', name: 'Pending 1', streamUrl: 'https://stream.example.org/p1.mp3' };
+        const station2 = { id: 'newer_2', name: 'Newer 2', streamUrl: 'https://stream.example.org/p2.mp3' };
+
+        const p1 = engine.playRadio(station1);
+        await playStarted;
+        assert.ok(engine.connectTimer, `${action}: connectTimer should be armed while play() is pending`);
+
+        if (action === 'pause') {
+          engine.pause();
+        } else if (action === 'stop') {
+          engine.stop();
+        } else if (action === 'playTrack') {
+          await engine.playTrack({ id: 'local_1', title: 'Local 1', src: 'blob:http://localhost/local1' });
+        } else if (action === 'playRadio') {
+          await engine.playRadio(station2);
+        }
+
+        assert.equal(engine.connectTimer, null, `${action}: connectTimer must be null immediately after cancel`);
+        assert.equal(engine.audioB._listeners.get('error')?.size || 0, initialErrorCount, `${action}: temporary error listener must be removed`);
+        assert.equal(engine.audioB._listeners.get('playing')?.size || 0, initialPlayingCount, `${action}: temporary playing listener must be removed`);
+        assert.equal(engine.audioB._listeners.get('canplay')?.size || 0, initialCanplayCount, `${action}: temporary canplay listener must be removed`);
+
+        let safetyTimer;
+        try {
+          await Promise.race([
+            p1,
+            new Promise((_, reject) => {
+              safetyTimer = setTimeout(() => reject(new Error(`${action}: abandoned playRadio() hung after cancellation`)), 300);
+            })
+          ]);
+        } finally {
+          clearTimeout(safetyTimer);
+        }
+
+        rejectAbandonedPlay(new Error(`late rejection after ${action}`));
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+
+      assert.equal(unhandledRejections.length, 0, `Expected zero unhandledRejection events, got: ${unhandledRejections.map((e) => e?.message).join(', ')}`);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  await t.test('playRadio() resets isPlaying = false on connecting and DOM play event during connecting/reconnecting does not flip isPlaying to true', async () => {
+    const engine = new AudioEngine();
+    engine.audioA = new MockAudioElement();
+    engine.audioB = new MockAudioElement();
+    engine.radioAudio = new MockAudioElement();
+    engine.initAudioElements();
+
+    engine.isRadio = true;
+    engine.isPlaying = true;
+    engine.streamState = 'playing';
+
+    const emittedStates = [];
+    engine.subscribe((s) => {
+      emittedStates.push({ isPlaying: s.isPlaying, streamState: s.streamState });
+    });
+
+    let resolvePlayStarted;
+    const playStarted = new Promise((resolve) => { resolvePlayStarted = resolve; });
+    let resolveAudioPlay;
+    engine.audioB.play = () => {
+      resolvePlayStarted();
+      return new Promise((resolve) => {
+        resolveAudioPlay = resolve;
+      });
+    };
+
+    const station = { id: 'conn_1', name: 'Connecting Radio', streamUrl: 'https://stream.example.org/conn.mp3' };
+    const playPromise = engine.playRadio(station);
+    await playStarted;
+
+    assert.equal(engine.streamState, 'connecting');
+    assert.equal(engine.isPlaying, false, 'playRadio() must reset isPlaying to false on connecting');
+    assert.deepEqual(emittedStates[0], { isPlaying: false, streamState: 'connecting' });
+
+    engine.audioB.dispatchEvent('play');
+    assert.equal(engine.isPlaying, false, 'DOM play during connecting must NOT set isPlaying = true');
+
+    engine.streamState = 'reconnecting';
+    engine.audioB.dispatchEvent('play');
+    assert.equal(engine.isPlaying, false, 'DOM play during reconnecting must NOT set isPlaying = true');
+
+    engine.streamState = 'connecting';
+    engine.audioB.dispatchEvent('playing');
+    assert.equal(engine.isPlaying, true, 'DOM playing event sets isPlaying = true');
+    assert.equal(engine.streamState, 'playing', 'DOM playing event sets streamState = playing');
+
+    resolveAudioPlay();
+    await playPromise;
+    assert.equal(engine.isPlaying, true);
+    assert.equal(engine.streamState, 'playing');
+    engine.destroy();
+  });
+
+  await t.test('togglePlay() cancels in-flight connecting or reconnecting radio via pause() instead of launching duplicate playRadio()', async () => {
+    const engine = new AudioEngine({ webAudioConnectTimeoutMs: 5000, directConnectTimeoutMs: 5000 });
+    engine.audioA = new MockAudioElement();
+    engine.audioB = new MockAudioElement();
+    engine.radioAudio = new MockAudioElement();
+    engine.initAudioElements();
+
+    let resolvePlayStarted;
+    const playStarted = new Promise((resolve) => { resolvePlayStarted = resolve; });
+    engine.audioB.play = () => {
+      resolvePlayStarted();
+      return new Promise(() => {});
+    };
+
+    const station = { id: 'toggle_conn', name: 'Toggle Radio', streamUrl: 'https://stream.example.org/toggle.mp3' };
+    const p = engine.playRadio(station);
+    await playStarted;
+
+    assert.equal(engine.isRadio, true);
+    assert.equal(engine.streamState, 'connecting');
+    assert.equal(engine.isPlaying, false);
+    assert.ok(engine.connectTimer, 'connectTimer must be active while connecting');
+
+    let playRadioCalls = 0;
+    const origPlayRadio = engine.playRadio.bind(engine);
+    engine.playRadio = async (...args) => {
+      playRadioCalls++;
+      return origPlayRadio(...args);
+    };
+
+    let pauseCalls = 0;
+    const origPause = engine.pause.bind(engine);
+    engine.pause = (...args) => {
+      pauseCalls++;
+      return origPause(...args);
+    };
+
+    engine.togglePlay();
+    await p;
+
+    assert.equal(pauseCalls, 1, 'togglePlay() during connecting must call pause()');
+    assert.equal(playRadioCalls, 0, 'togglePlay() during connecting must NOT launch duplicate playRadio()');
+    assert.equal(engine.streamState, 'idle');
+    assert.equal(engine.isPlaying, false);
+    assert.equal(engine._attemptingWebAudioRadio, false);
+    assert.equal(engine.connectTimer, null);
+
+    // Also verify reconnecting state with isPlaying === false
+    engine.isRadio = true;
+    engine.currentStation = station;
+    engine.streamState = 'reconnecting';
+    engine.isPlaying = false;
+    engine._attemptingWebAudioRadio = true;
+    pauseCalls = 0;
+    playRadioCalls = 0;
+
+    engine.togglePlay();
+    assert.equal(pauseCalls, 1, 'togglePlay() during reconnecting must call pause()');
+    assert.equal(playRadioCalls, 0, 'togglePlay() during reconnecting must NOT launch duplicate playRadio()');
+    assert.equal(engine.streamState, 'idle');
+    assert.equal(engine.isPlaying, false);
+    assert.equal(engine._attemptingWebAudioRadio, false);
+    assert.equal(engine.connectTimer, null);
+    engine.destroy();
+  });
+
+  await t.test('_teardownAudioElement() uses removeAttribute(src)+load() without src setter on DOM-faithful elements and suppresses async macrotask events until _prepareAudioElementForLoad()', async () => {
+    const prevHtmlMedia = globalThis.HTMLMediaElement;
+    class FakeHTMLMediaElement extends MockAudioElement {
+      constructor() {
+        super();
+        this._src = '';
+        this._crossOrigin = null;
+        this.srcSetterCalls = 0;
+        this.loadCalls = 0;
+        this.pauseCalls = 0;
+      }
+      get src() {
+        return this._src || 'http://localhost/app';
+      }
+      set src(val) {
+        this.srcSetterCalls++;
+        this._src = val;
+      }
+      get crossOrigin() {
+        return this._crossOrigin;
+      }
+      set crossOrigin(val) {
+        this._crossOrigin = val;
+      }
+      removeAttribute(name) {
+        const lower = String(name).toLowerCase();
+        if (lower === 'src') this._src = '';
+        if (lower === 'crossorigin') this._crossOrigin = null;
+      }
+      pause() {
+        this.pauseCalls++;
+      }
+      load() {
+        this.loadCalls++;
+      }
+    }
+    globalThis.HTMLMediaElement = FakeHTMLMediaElement;
+
+    try {
+      const engine = new AudioEngine();
+      engine.audioA = new FakeHTMLMediaElement();
+      engine.audioB = new FakeHTMLMediaElement();
+      engine.radioAudio = new FakeHTMLMediaElement();
+      engine.initAudioElements();
+
+      // Also test non-HTMLMediaElement DOM-faithful mock where removeAttribute('src') clears src to ''
+      const domFaithfulNonMedia = {
+        _src: 'https://stream.example.org/dom.mp3',
+        _crossOrigin: 'anonymous',
+        srcSetterCalls: 0,
+        loadCalls: 0,
+        pauseCalls: 0,
+        get src() { return this._src; },
+        set src(val) { this.srcSetterCalls++; this._src = val; },
+        get crossOrigin() { return this._crossOrigin; },
+        set crossOrigin(val) { this._crossOrigin = val; },
+        removeAttribute(name) {
+          const lower = String(name).toLowerCase();
+          if (lower === 'src') this._src = '';
+          if (lower === 'crossorigin') this._crossOrigin = null;
+        },
+        pause() { this.pauseCalls++; },
+        load() { this.loadCalls++; }
+      };
+
+      engine._teardownAudioElement(domFaithfulNonMedia, { clearCrossOrigin: true });
+      assert.equal(domFaithfulNonMedia.srcSetterCalls, 0, 'removeAttribute("src") cleared src so src="" setter must not be called');
+      assert.equal(domFaithfulNonMedia.src, '');
+      assert.equal(domFaithfulNonMedia.crossOrigin, null);
+      assert.equal(domFaithfulNonMedia.loadCalls, 1);
+
+      // Test HTMLMediaElement instance where getter returns baseURI after removeAttribute('src')
+      engine.activePlayer = 'A';
+      engine.isRadio = true;
+      engine.isPlaying = true;
+      engine.streamState = 'playing';
+      engine.audioA.src = 'https://stream.example.org/live.mp3';
+      engine.audioA.crossOrigin = 'anonymous';
+      engine.audioA.srcSetterCalls = 0;
+
+      // Schedule async macrotask pause & error events during load()
+      const origLoad = engine.audioA.load.bind(engine.audioA);
+      engine.audioA.load = () => {
+        origLoad();
+        setTimeout(() => {
+          engine.audioA.error = { code: 4, message: 'EMPTY_SRC' };
+          engine.audioA.dispatchEvent('error');
+          engine.audioA.dispatchEvent('pause');
+        }, 0);
+      };
+
+      engine._teardownAudioElement(engine.audioA, { clearCrossOrigin: true });
+      assert.equal(engine.audioA.srcSetterCalls, 0, 'HTMLMediaElement instance must never invoke src="" setter');
+      assert.equal(engine.audioA._src, '');
+      assert.equal(engine.audioA.crossOrigin, null);
+      assert.equal(engine.audioA.loadCalls, 1);
+
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      assert.equal(engine.isPlaying, true, 'Async macrotask pause event from teardown must be suppressed');
+      assert.equal(engine.streamState, 'playing', 'Async macrotask error/pause events from teardown must not alter streamState');
+
+      // Now verify _prepareAudioElementForLoad() immediately lifts suppression for a new load
+      engine.audioA.load = origLoad;
+      engine._teardownAudioElement(engine.audioA, { clearCrossOrigin: true });
+      engine._prepareAudioElementForLoad(engine.audioA);
+      engine.audioA.src = 'https://stream.example.org/new.mp3';
+      engine.audioA.dispatchEvent('pause');
+      assert.equal(engine.isPlaying, false, 'Genuine pause event immediately after _prepareAudioElementForLoad() must be processed');
+      assert.equal(engine.streamState, 'idle');
+
+      // Verify throwing load() still clears _tearingDownAudios via try/finally cleanup
+      engine.audioA.load = () => {
+        throw new Error('Simulated host load error');
+      };
+      assert.throws(() => engine._teardownAudioElement(engine.audioA), /Simulated host load error/);
+      assert.equal(engine._tearingDownAudios.has(engine.audioA), true);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.equal(
+        engine._tearingDownAudios.has(engine.audioA),
+        false,
+        '_tearingDownAudios must be cleared even when audio.load() throws'
+      );
+
+      engine.audioA.load = origLoad;
+      engine.destroy();
+    } finally {
+      globalThis.HTMLMediaElement = prevHtmlMedia;
+    }
+  });
+
+  await t.test('executeStreamPlayback tears down prevAudio before nextAudio.play(), playTrack clears leftover crossOrigin, and stale radioAudio settlement tears down radioAudio', async () => {
+    const { sessionRegistry } = await import('../../src/storage/session-registry.js');
+    const engine = new AudioEngine();
+    engine.audioA = new MockAudioElement();
+    engine.audioB = new MockAudioElement();
+    engine.radioAudio = new MockAudioElement();
+    engine.initAudioElements();
+
+    // Part A: executeStreamPlayback immediately tears down prevAudio before nextAudio.play()
+    engine.isRadio = true;
+    engine.activePlayer = 'A';
+    engine.audioA.src = 'https://stream.example.org/prev-station.mp3';
+    engine.audioA.crossOrigin = 'anonymous';
+    engine.audioA.removeAttribute = (name) => {
+      if (String(name).toLowerCase() === 'src') engine.audioA.src = '';
+      if (String(name).toLowerCase() === 'crossorigin') engine.audioA.crossOrigin = null;
+    };
+
+    let prevSrcDuringNextPlay = 'NOT_CHECKED';
+    let prevCrossOriginDuringNextPlay = 'NOT_CHECKED';
+    engine.audioB.play = async () => {
+      prevSrcDuringNextPlay = engine.audioA.src;
+      prevCrossOriginDuringNextPlay = engine.audioA.crossOrigin;
+    };
+
+    await engine.playRadio({ id: 'next_st', name: 'Next Station', streamUrl: 'https://stream.example.org/next-station.mp3' });
+    assert.equal(prevSrcDuringNextPlay, '', 'prevAudio.src must be cleared BEFORE nextAudio.play() starts');
+    assert.equal(prevCrossOriginDuringNextPlay, null, 'prevAudio.crossOrigin must be cleared BEFORE nextAudio.play() starts');
+
+    // Part B: playTrack() tears down radio prevAudio and clears leftover crossOrigin on nextAudio before assigning blob: src
+    engine.audioA.crossOrigin = 'anonymous';
+    let srcAssignedValue = null;
+    let crossOriginWhenSrcAssigned = 'UNSET';
+    let rawSrcA = '';
+    Object.defineProperty(engine.audioA, 'src', {
+      configurable: true,
+      get() { return rawSrcA; },
+      set(v) {
+        srcAssignedValue = v;
+        crossOriginWhenSrcAssigned = engine.audioA.crossOrigin;
+        rawSrcA = v;
+      }
+    });
+    engine.audioA.removeAttribute = (name) => {
+      if (String(name).toLowerCase() === 'src') rawSrcA = '';
+      if (String(name).toLowerCase() === 'crossorigin') engine.audioA.crossOrigin = null;
+    };
+    engine.audioB.removeAttribute = (name) => {
+      if (String(name).toLowerCase() === 'src') engine.audioB.src = '';
+      if (String(name).toLowerCase() === 'crossorigin') engine.audioB.crossOrigin = null;
+    };
+
+    const mockFile = { name: 'local-after-radio.mp3', size: 1024, lastModified: Date.now() };
+    const trackId = sessionRegistry.registerFile(mockFile, 'local-after-radio.mp3');
+    const prevCreateObjectURL = globalThis.URL?.createObjectURL;
+    if (!globalThis.URL) globalThis.URL = {};
+    globalThis.URL.createObjectURL = () => 'blob:http://localhost/local-after-radio';
+
+    try {
+      await engine.playTrack({ id: trackId, title: 'Local After Radio', relativePath: 'local-after-radio.mp3' });
+      assert.equal(engine.audioB.src, '', 'Previous radio deck audioB must be torn down on switch to local track');
+      assert.equal(engine.audioB.crossOrigin, null, 'Previous radio deck crossOrigin must be cleared on switch to local track');
+      assert.equal(srcAssignedValue, 'blob:http://localhost/local-after-radio');
+      assert.equal(crossOriginWhenSrcAssigned, null, 'Leftover crossOrigin must be cleared BEFORE assigning blob: src');
+    } finally {
+      globalThis.URL.createObjectURL = prevCreateObjectURL;
+    }
+
+    // Part C: stale-generation settlement of radioAudio.play() without prior pause() teardown
+    // Case 1 (owned stale radioAudio): generation bumped without clearing radioAudio -> tears down radioAudio
+    engine.audioA = new MockAudioElement();
+    engine.audioB = new MockAudioElement();
+    engine.radioAudio = new MockAudioElement();
+    engine.initAudioElements();
+
+    engine.audioB.play = async () => {
+      throw new Error('CORS blocked');
+    };
+    let resolveOwnedStarted;
+    const ownedStarted = new Promise((resolve) => { resolveOwnedStarted = resolve; });
+    let resolveOwnedPlay;
+    let ownedPauseCalls = 0;
+    engine.radioAudio.pause = () => { ownedPauseCalls++; };
+    engine.radioAudio.removeAttribute = (name) => {
+      if (String(name).toLowerCase() === 'src') engine.radioAudio.src = '';
+    };
+    engine.radioAudio.play = () => {
+      resolveOwnedStarted();
+      return new Promise((resolve) => {
+        resolveOwnedPlay = resolve;
+      });
+    };
+
+    const ownedPromise = engine.playRadio({ id: 'stale_ra_owned', name: 'Stale RA Owned', streamUrl: 'https://stream.example.org/stale-owned.mp3' });
+    await ownedStarted;
+    assert.equal(engine.radioAudio.src, 'https://stream.example.org/stale-owned.mp3');
+
+    // Advance playbackGeneration directly without calling pause() so radioAudio is still owned by stale gen
+    ownedPauseCalls = 0;
+    engine.playbackGeneration++;
+    resolveOwnedPlay();
+    await ownedPromise;
+    assert.equal(ownedPauseCalls, 1, 'Stale owned radioAudio settlement must pause radioAudio');
+    assert.equal(engine.radioAudio.src, '', 'Stale owned radioAudio settlement must clear radioAudio.src');
+
+    // Case 2 (reclaimed radioAudio): generation bumped AND newer gen reclaimed radioAudio -> must NOT tear down
+    engine.audioA = new MockAudioElement();
+    engine.audioB = new MockAudioElement();
+    engine.radioAudio = new MockAudioElement();
+    engine.initAudioElements();
+
+    engine.audioA.play = async () => {
+      throw new Error('CORS blocked');
+    };
+    let resolveReclaimedStarted;
+    const reclaimedStarted = new Promise((resolve) => { resolveReclaimedStarted = resolve; });
+    let resolveReclaimedPlay;
+    let reclaimedPauseCalls = 0;
+    engine.radioAudio.pause = () => { reclaimedPauseCalls++; };
+    engine.radioAudio.removeAttribute = (name) => {
+      if (String(name).toLowerCase() === 'src') engine.radioAudio.src = '';
+    };
+    engine.radioAudio.play = () => {
+      resolveReclaimedStarted();
+      return new Promise((resolve) => {
+        resolveReclaimedPlay = resolve;
+      });
+    };
+
+    const reclaimedPromise = engine.playRadio({ id: 'stale_ra_reclaimed', name: 'Stale RA Reclaimed', streamUrl: 'https://stream.example.org/stale-reclaimed.mp3' });
+    await reclaimedStarted;
+
+    reclaimedPauseCalls = 0;
+    const newerRadioGen = ++engine.playbackGeneration;
+    engine._deckGenerations.set(engine.radioAudio, newerRadioGen);
+    engine.radioAudio.src = 'https://stream.example.org/newer-owner.mp3';
+
+    resolveReclaimedPlay();
+    await reclaimedPromise;
+    assert.equal(reclaimedPauseCalls, 0, 'Stale settlement must NOT pause radioAudio after newer generation reclaimed it');
+    assert.equal(
+      engine.radioAudio.src,
+      'https://stream.example.org/newer-owner.mp3',
+      'Stale settlement must NOT clear radioAudio.src after newer generation reclaimed it'
+    );
+    engine.destroy();
+  });
+
+  await t.test('initWebAudio() deduplicates concurrent calls and allows retry after failure while logging error', async () => {
+    clearDiagnosticErrors();
+    const prevWindow = globalThis.window;
+    let constructorCount = 0;
+    let shouldFail = true;
+
+    globalThis.window = {
+      AudioContext: class {
+        constructor() {
+          constructorCount++;
+          if (shouldFail) {
+            throw new Error('AudioContext hardware unavailable');
+          }
+          this.state = 'suspended';
+          this.destination = {};
+        }
+        createGain() { return { gain: { value: 1 }, connect: () => {} }; }
+        createAnalyser() { return { fftSize: 2048, smoothingTimeConstant: 0.85, connect: () => {} }; }
+        createBiquadFilter() { return { connect: () => {}, frequency: { value: 0 }, gain: { value: 0 }, Q: { value: 0 } }; }
+        createMediaElementSource() { return { connect: () => {} }; }
+        resume() {
+          this.state = 'running';
+          return Promise.resolve();
+        }
+      }
+    };
+
+    try {
+      const engine = new AudioEngine();
+      // First attempt fails
+      await engine.initWebAudio();
+      assert.equal(engine.webAudioInitialized, false, 'webAudioInitialized must remain false after failed initWebAudio()');
+      const errors = getDiagnosticErrors();
+      assert.equal(errors.length, 1);
+      assert.equal(errors[0].context, 'AudioEngine:initWebAudio');
+      assert.match(errors[0].message, /AudioContext hardware unavailable/);
+
+      // Second attempt: concurrent calls must construct AudioContext exactly once
+      shouldFail = false;
+      constructorCount = 0;
+      await Promise.all([engine.initWebAudio(), engine.initWebAudio()]);
+      assert.equal(constructorCount, 1, 'Concurrent initWebAudio() calls must construct AudioContext exactly once');
+      assert.equal(engine.webAudioInitialized, true);
+
+      engine.destroy();
+    } finally {
+      globalThis.window = prevWindow;
+    }
+  });
+
+  await t.test('Active radio stalled event while playing transitions to buffering, arms deadSocketTimer, and records diagnostic error (ignored during connecting)', () => {
+    clearDiagnosticErrors();
+    const engine = new AudioEngine();
+    engine.audioA = new MockAudioElement();
+    engine.audioB = new MockAudioElement();
+    engine.radioAudio = new MockAudioElement();
+    engine.initAudioElements();
+
+    engine.isRadio = true;
+    engine.activePlayer = 'B';
+    engine.isPlaying = false;
+    engine.streamState = 'connecting';
+
+    engine.getActiveAudio().dispatchEvent('stalled');
+    assert.equal(engine.streamState, 'connecting', 'stalled must be ignored during connecting');
+    assert.equal(engine.deadSocketTimer, null);
+    assert.equal(getDiagnosticErrors().length, 0);
+
+    engine.isPlaying = true;
+    engine.streamState = 'playing';
+    engine.getActiveAudio().dispatchEvent('stalled');
+    assert.equal(engine.streamState, 'buffering', 'stalled while playing must transition to buffering');
+    assert.ok(engine.deadSocketTimer, 'stalled while playing must arm deadSocketTimer');
+
+    const errors = getDiagnosticErrors();
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].context, 'AudioEngine:stalled');
+    engine.destroy();
+  });
+
+  await t.test('Active radio ended event while playing triggers reconnectRadioStream() and records diagnostic error without invoking next()', () => {
+    clearDiagnosticErrors();
+    const engine = new AudioEngine();
+    engine.audioA = new MockAudioElement();
+    engine.audioB = new MockAudioElement();
+    engine.radioAudio = new MockAudioElement();
+    engine.initAudioElements();
+
+    let nextCalled = false;
+    engine.next = async () => {
+      nextCalled = true;
+    };
+    let reconnectCalls = 0;
+    let lastReconnectOpts = null;
+    engine.reconnectRadioStream = (opts) => {
+      reconnectCalls++;
+      lastReconnectOpts = opts;
+    };
+
+    engine.isRadio = true;
+    engine.isPlaying = true;
+    engine.activePlayer = 'A';
+    engine.streamState = 'playing';
+    engine.currentStation = { id: 'eof_radio', name: 'EOF Radio', streamUrl: 'https://stream.example.org/eof.mp3' };
+
+    engine.getActiveAudio().dispatchEvent('ended');
+    assert.equal(nextCalled, false, 'Radio ended event must NEVER invoke next()');
+    assert.equal(reconnectCalls, 1, 'Radio ended event while playing must trigger reconnectRadioStream');
+    assert.deepEqual(lastReconnectOpts, { immediate: false });
+
+    const errors = getDiagnosticErrors();
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].context, 'AudioEngine:radioEnded');
+    engine.destroy();
+  });
+
+  await t.test('Exhausted reconnects (5 failed attempts) and 20s dead-socket timeout record diagnostic errors in getDiagnosticErrors()', async () => {
+    const clock = createMockClock();
+    try {
+      clearDiagnosticErrors();
+      const engine = new AudioEngine();
+      engine.audioA = new MockAudioElement();
+      engine.audioB = new MockAudioElement();
+      engine.radioAudio = new MockAudioElement();
+      engine.initAudioElements();
+
+      engine.isRadio = true;
+      engine.isPlaying = true;
+      engine.isUsingRadioFallback = true;
+      engine.streamState = 'buffering';
+      engine.currentStation = { id: 'diag_radio', name: 'Diag Radio', streamUrl: 'https://stream.example.org/diag.mp3' };
+
+      engine.executeStreamPlayback = async () => {
+        throw new Error('Always fail');
+      };
+
+      // 1. Trigger 20s dead-socket timeout
+      engine.startDeadSocketTimer();
+      await clock.tick(20000);
+      assert.ok(
+        getDiagnosticErrors().some((e) => e.context === 'AudioEngine:deadSocket'),
+        '20s dead-socket timeout must record AudioEngine:deadSocket diagnostic error'
+      );
+
+      // 2. Exhaust all 5 reconnect attempts (1s + 2s + 4s + 8s + 16s = 31s)
+      await clock.tick(1000);
+      await clock.tick(2000);
+      await clock.tick(4000);
+      await clock.tick(8000);
+      await clock.tick(16000);
+
+      assert.equal(engine.streamState, 'error');
+      assert.equal(engine.isPlaying, false);
+      assert.ok(
+        getDiagnosticErrors().some((e) => e.context === 'AudioEngine:reconnectExhausted'),
+        'Exhausted reconnects must record AudioEngine:reconnectExhausted diagnostic error'
+      );
+      engine.destroy();
+    } finally {
+      clock.restore();
+    }
+  });
+
+  await t.test('canplay during pending play() does NOT clear connectTimer; timeout still fires and falls back to radioAudio', async () => {
+    clearDiagnosticErrors();
+    const engine = new AudioEngine({ webAudioConnectTimeoutMs: 40, directConnectTimeoutMs: 200 });
+    engine.audioA = new MockAudioElement();
+    engine.audioB = new MockAudioElement();
+    engine.radioAudio = new MockAudioElement();
+    engine.initAudioElements();
+
+    let timerAfterCanplay = null;
+    engine.audioB.play = () => {
+      queueMicrotask(() => {
+        engine.audioB.dispatchEvent('canplay');
+        timerAfterCanplay = engine.connectTimer;
+      });
+      return new Promise(() => {});
+    };
+    engine.radioAudio.play = async () => Promise.resolve();
+
+    let safetyTimer;
+    try {
+      await Promise.race([
+        engine.playRadio({ id: 'canplay_hang', name: 'Canplay Hang', streamUrl: 'https://stream.example.org/canplay-hang.mp3' }),
+        new Promise((_, reject) => {
+          safetyTimer = setTimeout(() => reject(new Error('Test hung: connectTimer was cleared by canplay')), 500);
+        })
+      ]);
+    } finally {
+      clearTimeout(safetyTimer);
+    }
+
+    assert.ok(timerAfterCanplay, 'connectTimer must remain armed after canplay when play() has not settled');
+    assert.equal(engine.isUsingRadioFallback, true, 'Must fall back to radioAudio after timeout');
+    assert.equal(engine.streamState, 'playing');
+    assert.equal(engine.connectTimer, null);
+    const errors = getDiagnosticErrors();
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].context, 'AudioEngine:webAudioRadio');
+    engine.destroy();
+  });
+
+  await t.test('ensureAudioContextActive() bounds hung audioCtx.resume() and allows subsequent user-gesture playRadio() to retry resume and succeed', async () => {
+    const prevWindow = globalThis.window;
+    let constructorCount = 0;
+    let resumeCalls = 0;
+
+    globalThis.window = {
+      AudioContext: class {
+        constructor() {
+          constructorCount++;
+          this.state = 'suspended';
+          this.destination = {};
+        }
+        createGain() { return { gain: { value: 1 }, connect: () => {} }; }
+        createAnalyser() { return { fftSize: 2048, smoothingTimeConstant: 0.85, connect: () => {} }; }
+        createBiquadFilter() { return { connect: () => {}, frequency: { value: 0 }, gain: { value: 0 }, Q: { value: 0 } }; }
+        createMediaElementSource() { return { connect: () => {} }; }
+        resume() {
+          resumeCalls++;
+          if (resumeCalls === 1) {
+            return new Promise(() => {});
+          }
+          this.state = 'running';
+          return Promise.resolve();
+        }
+      }
+    };
+
+    try {
+      const engine = new AudioEngine({
+        audioContextResumeTimeoutMs: 30,
+        webAudioConnectTimeoutMs: 200,
+        directConnectTimeoutMs: 200
+      });
+      engine.audioA = new MockAudioElement();
+      engine.audioB = new MockAudioElement();
+      engine.radioAudio = new MockAudioElement();
+      engine.initAudioElements();
+
+      let safetyTimer;
+      try {
+        await Promise.race([
+          engine.ensureAudioContextActive(),
+          new Promise((_, reject) => {
+            safetyTimer = setTimeout(() => reject(new Error('Test hung: ensureAudioContextActive deadlocked on resume()')), 400);
+          })
+        ]);
+      } finally {
+        clearTimeout(safetyTimer);
+      }
+
+      assert.equal(constructorCount, 1, 'AudioContext constructed once');
+      assert.equal(engine.webAudioInitialized, true, 'Web Audio graph must be marked initialized synchronously');
+      assert.equal(resumeCalls, 1);
+
+      // Subsequent user-gesture playRadio() retries resume(), succeeds, and reaches playing
+      await engine.playRadio({ id: 'gesture_retry', name: 'Gesture Retry', streamUrl: 'https://stream.example.org/retry.mp3' });
+      assert.equal(constructorCount, 1, 'AudioContext must not be reconstructed on subsequent playRadio()');
+      assert.equal(resumeCalls, 2, 'playRadio() must retry audioCtx.resume() when still suspended');
+      assert.equal(engine.streamState, 'playing');
+      assert.equal(engine.isPlaying, true);
+      engine.destroy();
+    } finally {
+      globalThis.window = prevWindow;
+    }
+  });
+
+  await t.test('Permanently stuck audioCtx.resume() + hanging nextAudio.play() falls back cleanly to radioAudio without deadlocking', async () => {
+    clearDiagnosticErrors();
+    const prevWindow = globalThis.window;
+    globalThis.window = {
+      AudioContext: class {
+        constructor() {
+          this.state = 'suspended';
+          this.destination = {};
+        }
+        createGain() { return { gain: { value: 1 }, connect: () => {} }; }
+        createAnalyser() { return { fftSize: 2048, smoothingTimeConstant: 0.85, connect: () => {} }; }
+        createBiquadFilter() { return { connect: () => {}, frequency: { value: 0 }, gain: { value: 0 }, Q: { value: 0 } }; }
+        createMediaElementSource() { return { connect: () => {} }; }
+        resume() {
+          return new Promise(() => {});
+        }
+      }
+    };
+
+    try {
+      const engine = new AudioEngine({
+        audioContextResumeTimeoutMs: 25,
+        webAudioConnectTimeoutMs: 30,
+        directConnectTimeoutMs: 200
+      });
+      engine.audioA = new MockAudioElement();
+      engine.audioB = new MockAudioElement();
+      engine.radioAudio = new MockAudioElement();
+      engine.initAudioElements();
+
+      engine.audioB.play = () => new Promise(() => {});
+      engine.radioAudio.play = async () => Promise.resolve();
+
+      let safetyTimer;
+      try {
+        await Promise.race([
+          engine.playRadio({ id: 'stuck_ctx', name: 'Stuck Ctx', streamUrl: 'https://stream.example.org/stuck-ctx.mp3' }),
+          new Promise((_, reject) => {
+            safetyTimer = setTimeout(() => reject(new Error('Test hung: playRadio deadlocked on permanently stuck audioCtx.resume()')), 500);
+          })
+        ]);
+      } finally {
+        clearTimeout(safetyTimer);
+      }
+
+      assert.equal(engine.isUsingRadioFallback, true, 'Must reach radioAudio fallback even when audioCtx.resume() is permanently stuck');
+      assert.equal(engine.streamState, 'playing');
+      assert.equal(engine.isPlaying, true);
+      engine.destroy();
+    } finally {
+      globalThis.window = prevWindow;
+    }
+  });
+
+  await t.test('playTrack() stale-generation settlement does NOT pause a deck reclaimed by a newer generation', async () => {
+    const engine = new AudioEngine();
+    engine.audioA = new MockAudioElement();
+    engine.audioB = new MockAudioElement();
+    engine.radioAudio = new MockAudioElement();
+    engine.initAudioElements();
+
+    let resolveG1Started;
+    const g1Started = new Promise((resolve) => { resolveG1Started = resolve; });
+    let resolveG1Play;
+    let audioBPlayCount = 0;
+    engine.audioB.play = () => {
+      audioBPlayCount++;
+      if (audioBPlayCount === 1) {
+        resolveG1Started();
+        return new Promise((resolve) => {
+          resolveG1Play = resolve;
+        });
+      }
+      return Promise.resolve();
+    };
+    engine.audioA.play = async () => Promise.resolve();
+
+    const p1 = engine.playTrack({ id: 'trk_g1', title: 'G1', src: 'blob:http://localhost/g1' });
+    await g1Started;
+
+    // G2 takes audioA, then G3 reclaims audioB
+    await engine.playTrack({ id: 'trk_g2', title: 'G2', src: 'blob:http://localhost/g2' });
+    await engine.playTrack({ id: 'trk_g3', title: 'G3', src: 'blob:http://localhost/g3' });
+
+    let pauseCallsAfterReclaim = 0;
+    engine.audioB.pause = () => {
+      pauseCallsAfterReclaim++;
+    };
+
+    resolveG1Play();
+    await p1;
+
+    assert.equal(pauseCallsAfterReclaim, 0, 'Stale G1 settlement must NOT pause audioB after G3 reclaimed it');
+    engine.destroy();
+  });
+
+  await t.test('Concurrent _resumeAudioContextBounded() calls settle independently without deadlocking, and destroy() resolves pending waiters', async () => {
+    clearDiagnosticErrors();
+    const prevWindow = globalThis.window;
+    globalThis.window = {
+      AudioContext: class {
+        constructor() {
+          this.state = 'suspended';
+          this.destination = {};
+        }
+        createGain() { return { gain: { value: 1 }, connect: () => {} }; }
+        createAnalyser() { return { fftSize: 2048, smoothingTimeConstant: 0.85, connect: () => {} }; }
+        createBiquadFilter() { return { connect: () => {}, frequency: { value: 0 }, gain: { value: 0 }, Q: { value: 0 } }; }
+        createMediaElementSource() { return { connect: () => {} }; }
+        resume() {
+          return new Promise(() => {});
+        }
+      }
+    };
+
+    try {
+      // Sub-case A: playRadio() + concurrent unlock() / ensureAudioContextActive() while resume() never resolves
+      const engine = new AudioEngine({
+        audioContextResumeTimeoutMs: 40,
+        webAudioConnectTimeoutMs: 25,
+        directConnectTimeoutMs: 200
+      });
+      engine.audioA = new MockAudioElement();
+      engine.audioB = new MockAudioElement();
+      engine.radioAudio = new MockAudioElement();
+      engine.initAudioElements();
+      engine.audioB.play = () => new Promise(() => {});
+      engine.radioAudio.play = async () => Promise.resolve();
+
+      const radioPromise = engine.playRadio({
+        id: 'concurrent_resume',
+        name: 'Concurrent Resume',
+        streamUrl: 'https://stream.example.org/concurrent.mp3'
+      });
+      engine.unlock();
+      const ensurePromise = engine.ensureAudioContextActive();
+
+      let safetyTimerA;
+      try {
+        await Promise.race([
+          Promise.all([radioPromise, ensurePromise]),
+          new Promise((_, reject) => {
+            safetyTimerA = setTimeout(() => reject(new Error('Test hung: concurrent _resumeAudioContextBounded() deadlocked')), 500);
+          })
+        ]);
+      } finally {
+        clearTimeout(safetyTimerA);
+      }
+
+      assert.equal(engine.streamState, 'playing');
+      assert.equal(engine.isUsingRadioFallback, true);
+      assert.equal(engine._resumeAudioCtxCancelers.size, 0);
+      engine.destroy();
+
+      // Sub-case B: destroy() immediately resolves a pending _resumeAudioContextBounded() waiter
+      const engine2 = new AudioEngine({ audioContextResumeTimeoutMs: 5000 });
+      const pendingEnsure = engine2.ensureAudioContextActive();
+      engine2.destroy();
+
+      let safetyTimerB;
+      try {
+        await Promise.race([
+          pendingEnsure,
+          new Promise((_, reject) => {
+            safetyTimerB = setTimeout(() => reject(new Error('Test hung: destroy() did not resolve pending _resumeAudioContextBounded() waiter')), 100);
+          })
+        ]);
+      } finally {
+        clearTimeout(safetyTimerB);
+      }
+
+      assert.equal(engine2._resumeAudioCtxCancelers.size, 0);
+    } finally {
+      globalThis.window = prevWindow;
+    }
   });
 
   await t.test('Verification that zero setInterval polling loops exist in audio-engine.js', () => {
