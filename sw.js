@@ -159,8 +159,9 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 3. Bypass live radio streams, HTTP audio, range requests, and blob URLs
+  // 3. Bypass cross-origin requests, live radio streams, HTTP audio, range requests, and blob URLs
   if (
+    url.origin !== self.location.origin ||
     request.destination === 'audio' ||
     request.headers.has('range') ||
     url.protocol === 'blob:' ||

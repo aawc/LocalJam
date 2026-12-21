@@ -622,6 +622,7 @@ test('Audio Engine State & Control Suite', async (t) => {
     engine.getActiveAudio().dispatchEvent('waiting');
     assert.equal(engine.streamState, 'buffering', 'streamState must transition to buffering');
     assert.ok(engine.deadSocketTimer, 'dead-socket timer must be armed');
+    engine.clearDeadSocketTimer();
   });
 
   await t.test('playing event sets streamState = playing, clears dead-socket timer, and resets retry counter', () => {
@@ -1472,6 +1473,254 @@ test('Audio Engine State & Control Suite', async (t) => {
     engine.seek(30);
     assert.equal(mockAudio.currentTime, 30, 'seek() updated currentTime to 30');
     assert.equal(playCalled, true, 'seek() resumed paused audio element when engine.isPlaying is true');
+  });
+
+  await t.test('Non-CORS initial connect firing play, waiting, and error before play() rejects falls back cleanly to radioAudio without reconnect or generation bump', async () => {
+    const engine = new AudioEngine();
+    engine.audioA = new MockAudioElement();
+    engine.audioB = new MockAudioElement();
+    engine.radioAudio = new MockAudioElement();
+    engine.initAudioElements();
+
+    let reconnectCalled = false;
+    engine.reconnectRadioStream = () => {
+      reconnectCalled = true;
+    };
+
+    let genDuringConnect = null;
+    engine.audioB.play = async () => {
+      genDuringConnect = engine.playbackGeneration;
+      engine.audioB.dispatchEvent('play');
+      engine.audioB.dispatchEvent('waiting');
+      engine.audioB.error = { code: 4, message: 'MEDIA_ELEMENT_ERROR: CORS' };
+      engine.audioB.dispatchEvent('error');
+      throw new Error('MEDIA_ELEMENT_ERROR: CORS');
+    };
+
+    let radioAudioPlayCalled = false;
+    engine.radioAudio.play = async () => {
+      radioAudioPlayCalled = true;
+      return Promise.resolve();
+    };
+
+    const station = {
+      id: 'nts_radio_1',
+      name: 'NTS Radio 1',
+      streamUrl: 'https://stream-relay-geo.ntslive.net/stream'
+    };
+
+    await engine.playRadio(station);
+
+    assert.equal(reconnectCalled, false, 'reconnectRadioStream must NOT be called during Web Audio initial connect failure');
+    assert.equal(engine.playbackGeneration, genDuringConnect, 'playbackGeneration must NOT be bumped before radioAudio fallback');
+    assert.equal(radioAudioPlayCalled, true, 'radioAudio.play must be called as fallback');
+    assert.equal(engine.isUsingRadioFallback, true, 'isUsingRadioFallback must be true');
+    assert.equal(engine.streamState, 'playing', 'streamState must be playing');
+    assert.equal(engine.isPlaying, true, 'isPlaying must be true');
+    assert.equal(engine.deadSocketTimer, null, 'deadSocketTimer must NOT be armed during initial connecting');
+  });
+
+  await t.test('Non-CORS reconnect (streamState=reconnecting) firing waiting and error falls back cleanly to radioAudio', async () => {
+    const engine = new AudioEngine();
+    engine.audioA = new MockAudioElement();
+    engine.audioB = new MockAudioElement();
+    engine.radioAudio = new MockAudioElement();
+    engine.initAudioElements();
+
+    let reconnectCalled = false;
+    engine.reconnectRadioStream = () => {
+      reconnectCalled = true;
+    };
+
+    const station = {
+      id: 'stanford_kzsu',
+      name: 'KZSU Stanford',
+      streamUrl: 'https://kzsu-streams.stanford.edu/kzsu-1-128.mp3'
+    };
+
+    engine.isRadio = true;
+    engine.isPlaying = true;
+    engine.streamState = 'reconnecting';
+    engine.currentStation = station;
+    const gen = ++engine.playbackGeneration;
+
+    engine.audioB.play = async () => {
+      engine.audioB.dispatchEvent('waiting');
+      engine.audioB.error = { code: 4, message: 'MEDIA_ELEMENT_ERROR: CORS' };
+      engine.audioB.dispatchEvent('error');
+      throw new Error('MEDIA_ELEMENT_ERROR: CORS');
+    };
+
+    let radioAudioPlayCalled = false;
+    engine.radioAudio.play = async () => {
+      radioAudioPlayCalled = true;
+      return Promise.resolve();
+    };
+
+    await engine.executeStreamPlayback(station, station.streamUrl, gen);
+
+    assert.equal(reconnectCalled, false, 'reconnectRadioStream must NOT be called during Web Audio reconnect fallback');
+    assert.equal(engine.playbackGeneration, gen, 'playbackGeneration must NOT be bumped during reconnect fallback');
+    assert.equal(radioAudioPlayCalled, true, 'radioAudio.play must be called as fallback during reconnect');
+    assert.equal(engine.isUsingRadioFallback, true, 'isUsingRadioFallback must be true');
+    assert.equal(engine.streamState, 'playing', 'streamState must transition to playing');
+    assert.equal(engine.isPlaying, true, 'isPlaying must remain true');
+    assert.equal(engine.deadSocketTimer, null, 'deadSocketTimer must NOT be armed during reconnecting');
+  });
+
+  await t.test('Switching between radioAudio fallback stations where radioAudio.pause() dispatches pause must not clobber streamState or isPlaying', async () => {
+    const engine = new AudioEngine();
+    engine.audioA = new MockAudioElement();
+    engine.audioB = new MockAudioElement();
+    engine.radioAudio = new MockAudioElement();
+    engine.initAudioElements();
+
+    engine.radioAudio.pause = () => {
+      engine.radioAudio.dispatchEvent('pause');
+    };
+
+    engine.audioB.play = async () => {
+      throw new Error('CORS blocked station 1');
+    };
+    engine.audioA.play = async () => {
+      throw new Error('CORS blocked station 2');
+    };
+    engine.radioAudio.play = async () => Promise.resolve();
+
+    const station1 = { id: 'non_cors_1', name: 'Non CORS 1', streamUrl: 'https://stream.example.org/1.mp3' };
+    const station2 = { id: 'non_cors_2', name: 'Non CORS 2', streamUrl: 'https://stream.example.org/2.mp3' };
+
+    await engine.playRadio(station1);
+    assert.equal(engine.isUsingRadioFallback, true);
+    assert.equal(engine.streamState, 'playing');
+    assert.equal(engine.isPlaying, true);
+
+    const emittedStates = [];
+    const unsubscribe = engine.subscribe((state) => {
+      emittedStates.push({ isPlaying: state.isPlaying, streamState: state.streamState });
+    });
+
+    await engine.playRadio(station2);
+    unsubscribe();
+
+    assert.equal(
+      emittedStates.some((s) => s.streamState === 'idle' || s.isPlaying === false),
+      false,
+      `Switch must not emit idle or isPlaying=false; emitted: ${JSON.stringify(emittedStates)}`
+    );
+    assert.equal(engine.isUsingRadioFallback, true);
+    assert.equal(engine.streamState, 'playing');
+    assert.equal(engine.isPlaying, true);
+    assert.equal(engine.currentStation.id, 'non_cors_2');
+  });
+
+  await t.test('Mid-stream waiting while playing transitions to buffering and mid-stream error triggers reconnectRadioStream', () => {
+    const engine = new AudioEngine();
+    engine.audioA = new MockAudioElement();
+    engine.audioB = new MockAudioElement();
+    engine.radioAudio = new MockAudioElement();
+    engine.initAudioElements();
+
+    let reconnectCount = 0;
+    let lastReconnectOpts = null;
+    engine.reconnectRadioStream = (opts) => {
+      reconnectCount++;
+      lastReconnectOpts = opts;
+    };
+
+    engine.isRadio = true;
+    engine.isPlaying = true;
+    engine.isUsingRadioFallback = false;
+    engine.activePlayer = 'A';
+    engine.audioA.src = 'https://stream.example.org/live.mp3';
+    engine.streamState = 'playing';
+
+    engine.getActiveAudio().dispatchEvent('waiting');
+    assert.equal(engine.streamState, 'buffering', 'Mid-stream waiting while playing must transition to buffering');
+    assert.ok(engine.deadSocketTimer, 'Mid-stream waiting while playing must arm deadSocketTimer');
+
+    engine.getActiveAudio().error = { code: 2, message: 'MEDIA_ELEMENT_ERROR: Network error' };
+    engine.getActiveAudio().dispatchEvent('error');
+    assert.equal(reconnectCount, 1, 'Mid-stream error while buffering must trigger reconnectRadioStream');
+    assert.deepEqual(lastReconnectOpts, { immediate: false });
+
+    engine.clearDeadSocketTimer();
+    engine.streamState = 'playing';
+    engine.getActiveAudio().dispatchEvent('error');
+    assert.equal(reconnectCount, 2, 'Mid-stream error while playing must trigger reconnectRadioStream');
+  });
+
+  await t.test('Outdated generation Web Audio rejection must not set isUsingRadioFallback or corrupt newer Web Audio playback', async () => {
+    const engine = new AudioEngine();
+    engine.audioA = new MockAudioElement();
+    engine.audioB = new MockAudioElement();
+    engine.radioAudio = new MockAudioElement();
+    engine.initAudioElements();
+
+    let resolveOldPlayStarted;
+    const oldPlayStarted = new Promise((resolve) => {
+      resolveOldPlayStarted = resolve;
+    });
+    let rejectOldPlay;
+    engine.audioB.play = () => {
+      resolveOldPlayStarted();
+      return new Promise((_, reject) => {
+        rejectOldPlay = reject;
+      });
+    };
+    engine.audioA.play = async () => Promise.resolve();
+
+    const station1 = { id: 'slow_cors_1', name: 'Slow 1', streamUrl: 'https://stream.example.org/slow1.mp3' };
+    const station2 = { id: 'fast_cors_2', name: 'Fast 2', streamUrl: 'https://stream.example.org/fast2.mp3' };
+
+    const p1 = engine.playRadio(station1);
+    await oldPlayStarted;
+
+    // User immediately switches to station2 before station1's play() settles
+    await engine.playRadio(station2);
+    assert.equal(engine.isUsingRadioFallback, false);
+    assert.equal(engine.getActiveAudio(), engine.audioA);
+    assert.equal(engine.streamState, 'playing');
+
+    // Now the stale station1 play() rejects
+    rejectOldPlay(new Error('AbortError: superseded'));
+    await p1;
+
+    assert.equal(engine.isUsingRadioFallback, false, 'Stale generation catch must NOT flip isUsingRadioFallback to true');
+    assert.equal(engine.getActiveAudio(), engine.audioA, 'Active audio must remain audioA');
+    assert.equal(engine.streamState, 'playing', 'streamState must remain playing');
+    assert.equal(engine.isPlaying, true, 'isPlaying must remain true');
+  });
+
+  await t.test('Genuinely dead stream where both Web Audio and radioAudio fail surfaces streamState=error and isPlaying=false', async () => {
+    const engine = new AudioEngine();
+    engine.audioA = new MockAudioElement();
+    engine.audioB = new MockAudioElement();
+    engine.radioAudio = new MockAudioElement();
+    engine.initAudioElements();
+
+    let reconnectCalled = false;
+    engine.reconnectRadioStream = () => {
+      reconnectCalled = true;
+    };
+
+    engine.audioB.play = async () => {
+      engine.audioB.error = { code: 4, message: 'MEDIA_ELEMENT_ERROR: NotFound' };
+      engine.audioB.dispatchEvent('error');
+      throw new Error('NotFound');
+    };
+    engine.radioAudio.play = async () => {
+      engine.radioAudio.error = { code: 4, message: 'MEDIA_ELEMENT_ERROR: NotFound' };
+      engine.radioAudio.dispatchEvent('error');
+      throw new Error('NotFound');
+    };
+
+    await engine.playRadio({ id: 'dead_1', name: 'Dead Station', streamUrl: 'https://stream.example.org/dead.mp3' });
+
+    assert.equal(reconnectCalled, false, 'Initial dead stream must not enter reconnect loop');
+    assert.equal(engine.isUsingRadioFallback, false);
+    assert.equal(engine.isPlaying, false);
+    assert.equal(engine.streamState, 'error');
   });
 
   await t.test('Verification that zero setInterval polling loops exist in audio-engine.js', () => {

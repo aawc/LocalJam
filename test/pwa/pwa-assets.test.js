@@ -194,3 +194,68 @@ test('PWA - sw.js sanitizes Permissions-Policy header for navigation responses',
   const mockOpaque = { status: 0, statusText: '', headers: new Headers() };
   assert.equal(sanitizeFn(mockOpaque), mockOpaque, 'Out-of-range status must pass through untouched');
 });
+
+test('PWA - sw.js bypasses all cross-origin requests without intercepting', () => {
+  const swPath = path.join(ROOT_DIR, 'sw.js');
+  const content = fs.readFileSync(swPath, 'utf8');
+
+  assert.ok(
+    content.includes('url.origin !== self.location.origin'),
+    'sw.js must bypass all cross-origin requests via url.origin !== self.location.origin'
+  );
+
+  // Execute the fetch listener in isolation to verify cross-origin non-extension streams bypass respondWith
+  const listeners = {};
+  const mockSelf = {
+    location: { origin: 'https://example.github.io' },
+    addEventListener(type, fn) {
+      listeners[type] = fn;
+    },
+    clients: { claim: () => Promise.resolve() }
+  };
+  const mockCaches = {
+    match: async () => undefined,
+    open: async () => ({ addAll: async () => {}, put: async () => {} }),
+    keys: async () => []
+  };
+
+  new Function('self', 'caches', 'fetch', content)(
+    mockSelf,
+    mockCaches,
+    async () => new Response('ok', { status: 200 })
+  );
+
+  assert.equal(typeof listeners.fetch, 'function', 'sw.js must register a fetch listener');
+
+  // Cross-origin stream URL without an audio extension or audio destination must bypass respondWith
+  let crossOriginResponded = false;
+  listeners.fetch({
+    request: {
+      method: 'GET',
+      url: 'https://onair.wfuv.org/onair-hi',
+      destination: '',
+      mode: 'cors',
+      headers: new Headers()
+    },
+    respondWith() {
+      crossOriginResponded = true;
+    }
+  });
+  assert.equal(crossOriginResponded, false, 'Cross-origin request must bypass event.respondWith');
+
+  // Same-origin app asset must still be intercepted via event.respondWith
+  let sameOriginResponded = false;
+  listeners.fetch({
+    request: {
+      method: 'GET',
+      url: 'https://example.github.io/LocalJam/src/main.js',
+      destination: 'script',
+      mode: 'same-origin',
+      headers: new Headers()
+    },
+    respondWith() {
+      sameOriginResponded = true;
+    }
+  });
+  assert.equal(sameOriginResponded, true, 'Same-origin app shell asset must be handled by event.respondWith');
+});

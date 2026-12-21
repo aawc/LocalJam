@@ -149,7 +149,7 @@ export const CURATED_STATIONS = [
     homepageUrl: 'https://www.nts.live',
     genre: 'Alternative / Indie',
     country: 'UK',
-    bitrate: '128 kbps',
+    bitrate: '256 kbps',
     favicon: 'https://www.nts.live/favicon.ico',
     isCustom: false,
     isFavorite: false,
@@ -270,7 +270,7 @@ export const CURATED_STATIONS = [
     genre: 'Classical / Instrumental',
     country: 'USA',
     bitrate: '96 kbps AAC',
-    favicon: 'https://www.kusc.org/favicon.ico',
+    favicon: '',
     isCustom: false,
     isFavorite: false,
     provider: 'KUSC',
@@ -284,8 +284,8 @@ export const CURATED_STATIONS = [
     homepageUrl: 'https://www.king.org',
     genre: 'Classical / Instrumental',
     country: 'USA',
-    bitrate: '128 kbps AAC',
-    favicon: 'https://www.king.org/favicon.ico',
+    bitrate: '256 kbps AAC',
+    favicon: '',
     isCustom: false,
     isFavorite: false,
     provider: 'Classical KING FM',
@@ -539,7 +539,7 @@ export const CURATED_STATIONS = [
     homepageUrl: 'https://www.kqed.org',
     genre: 'News / Talk',
     country: 'USA',
-    bitrate: '128 kbps',
+    bitrate: '32 kbps',
     favicon: 'https://www.kqed.org/favicon.ico',
     isCustom: false,
     isFavorite: false,
@@ -704,8 +704,8 @@ export const CURATED_STATIONS = [
     homepageUrl: 'https://www.kohlradio.com',
     genre: 'College & University / Pop & Rock',
     country: 'USA',
-    bitrate: '128 kbps',
-    favicon: 'https://www.kohlradio.com/favicon.ico',
+    bitrate: '32 kbps AAC',
+    favicon: '',
     isCustom: false,
     isFavorite: false,
     provider: 'Ohlone College',
@@ -750,7 +750,7 @@ export const CURATED_STATIONS = [
     genre: 'College & University / Freeform',
     country: 'USA',
     bitrate: '128 kbps AAC',
-    favicon: 'https://wprb.com/favicon.ico',
+    favicon: '',
     isCustom: false,
     isFavorite: false,
     provider: 'Princeton University',
@@ -775,7 +775,7 @@ export const CURATED_STATIONS = [
     id: 'the_current_mpr',
     name: 'The Current (89.3 FM MPR)',
     description: 'Non-commercial, member-supported music radio from Minnesota Public Radio featuring indie, rock, and alternative.',
-    streamUrl: 'https://current.stream.publicradio.org/kcmp.mp3',
+    streamUrl: 'https://current.stream.publicradio.org/current.mp3',
     homepageUrl: 'https://www.thecurrent.org',
     genre: 'Rock / Indie',
     country: 'USA',
@@ -787,21 +787,6 @@ export const CURATED_STATIONS = [
     popularity: 86
   },
   {
-    id: 'soma_left_coast_70s',
-    name: 'SomaFM: Left Coast 70s',
-    description: 'Mellow album rock from the San Francisco Bay Area and West Coast in the 1970s.',
-    streamUrl: 'https://ice1.somafm.com/seventies-128-mp3',
-    homepageUrl: 'https://somafm.com/seventies/',
-    genre: 'Rock / 70s Classic Rock',
-    country: 'USA',
-    bitrate: '128 kbps',
-    favicon: 'https://somafm.com/favicon.ico',
-    isCustom: false,
-    isFavorite: false,
-    provider: 'SomaFM',
-    popularity: 73
-  },
-  {
     id: 'dance_wave',
     name: 'Dance Wave!',
     description: 'Non-stop club, dance pop, and energetic electronic music with crystal clear digital audio.',
@@ -810,7 +795,7 @@ export const CURATED_STATIONS = [
     genre: 'Pop / Dance',
     country: 'Hungary',
     bitrate: '128 kbps',
-    favicon: 'https://dancewave.online/favicon.ico',
+    favicon: '',
     isCustom: false,
     isFavorite: false,
     provider: 'Dance Wave!',
@@ -825,7 +810,7 @@ export const CURATED_STATIONS = [
     genre: 'Lo-Fi / Chillhop',
     country: 'USA',
     bitrate: '128 kbps',
-    favicon: 'https://chillsky.com/favicon.ico',
+    favicon: '',
     isCustom: false,
     isFavorite: false,
     provider: 'Chillsky',
@@ -839,8 +824,8 @@ export const CURATED_STATIONS = [
     homepageUrl: 'https://lofiradio.com',
     genre: 'Lo-Fi / Beats',
     country: 'Global',
-    bitrate: '128 kbps',
-    favicon: 'https://lofiradio.com/favicon.ico',
+    bitrate: '192 kbps',
+    favicon: '',
     isCustom: false,
     isFavorite: false,
     provider: 'Lofi Radio',
@@ -855,7 +840,7 @@ export const CURATED_STATIONS = [
     genre: 'News / Public Radio',
     country: 'USA',
     bitrate: '96 kbps',
-    favicon: 'https://wamu.org/favicon.ico',
+    favicon: '',
     isCustom: false,
     isFavorite: false,
     provider: 'American University / WAMU',
@@ -870,7 +855,7 @@ export const CURATED_STATIONS = [
     genre: 'Classical',
     country: 'USA',
     bitrate: '128 kbps AAC',
-    favicon: 'https://weta.org/favicon.ico',
+    favicon: '',
     isCustom: false,
     isFavorite: false,
     provider: 'WETA',
@@ -885,7 +870,7 @@ export const CURATED_STATIONS = [
     genre: 'News / Talk',
     country: 'USA',
     bitrate: '96 kbps',
-    favicon: 'https://wtop.com/favicon.ico',
+    favicon: '',
     isCustom: false,
     isFavorite: false,
     provider: 'Hubbard Radio / WTOP',
@@ -930,7 +915,7 @@ export const CURATED_STATIONS = [
     genre: 'Eclectic / Global Beats',
     country: 'UK',
     bitrate: '320 kbps',
-    favicon: 'https://worldwidefm.net/favicon.ico',
+    favicon: '',
     isCustom: false,
     isFavorite: false,
     provider: 'Worldwide FM',
@@ -997,19 +982,124 @@ export const CURATED_STATIONS = [
     popularity: 88
   },
   {
-    id: 'bollywood_bangers',
-    name: 'Bollywood Bangers',
-    description: 'High energy Bollywood bangers and dance classics.',
-    streamUrl: 'https://mml2.prostream.se/listen/bollywood_bangers/radio.mp3',
+    id: 'bollywood_2010s',
+    name: "Bollywood 2010's",
+    description: 'Non-stop Bollywood hits from the 2010s — Hindi chart-toppers and film anthems',
+    streamUrl: 'https://drive.uber.radio/uber/bollywood2010s/icecast.audio',
     homepageUrl: '',
-    genre: 'Bollywood Hits',
+    genre: 'Bollywood / Hindi',
     country: 'India',
-    bitrate: '128 kbps MP3',
+    bitrate: '128 kbps',
     favicon: '',
     isCustom: false,
     isFavorite: false,
-    provider: 'Prostream',
+    provider: 'Uber Radio',
     popularity: 85
+  },
+  {
+    id: 'nightride_fm',
+    name: 'Nightride FM',
+    description: '24/7 independent Synthwave, Retrowave, and Outrun radio',
+    streamUrl: 'https://stream.nightride.fm/nightride.mp3',
+    homepageUrl: 'https://nightride.fm/',
+    genre: 'Synthwave / Retrowave',
+    country: 'USA',
+    bitrate: '320 kbps',
+    favicon: '',
+    isCustom: false,
+    isFavorite: false,
+    provider: 'Nightride FM',
+    popularity: 89
+  },
+  {
+    id: 'classic_fm_uk',
+    name: 'Classic FM (UK)',
+    description: 'Accessible classical masterpieces, orchestral favorites, and film scores from London',
+    streamUrl: 'https://media-ice.musicradio.com/ClassicFMMP3',
+    homepageUrl: 'https://www.classicfm.com/',
+    genre: 'Classical / Film Scores',
+    country: 'UK',
+    bitrate: '128 kbps',
+    favicon: '',
+    isCustom: false,
+    isFavorite: false,
+    provider: 'Global',
+    popularity: 91
+  },
+  {
+    id: 'wfuv_nyc',
+    name: 'WFUV 90.7 FM (New York)',
+    description: 'Listener-supported public radio from Fordham University featuring adult alternative and rock discovery',
+    streamUrl: 'https://onair.wfuv.org/onair-hi',
+    homepageUrl: 'https://wfuv.org/',
+    genre: 'Rock / Adult Alternative',
+    country: 'USA',
+    bitrate: '128 kbps',
+    favicon: '',
+    isCustom: false,
+    isFavorite: false,
+    provider: 'Public Radio',
+    popularity: 86
+  },
+  {
+    id: 'tsf_jazz',
+    name: 'TSF Jazz (Paris)',
+    description: '24/7 jazz from Paris spanning classic hard bop, vocal standards, and contemporary European jazz',
+    streamUrl: 'https://tsfjazz.ice.infomaniak.ch/tsfjazz-high.mp3',
+    homepageUrl: 'https://www.tsfjazz.com/',
+    genre: 'Jazz',
+    country: 'France',
+    bitrate: '128 kbps',
+    favicon: '',
+    isCustom: false,
+    isFavorite: false,
+    provider: 'TSF Jazz',
+    popularity: 88
+  },
+  {
+    id: 'nightwave_plaza',
+    name: 'Nightwave Plaza',
+    description: 'Curated vaporwave, future funk, and late-night lo-fi beats streaming continuously',
+    streamUrl: 'https://radio.plaza.one/mp3',
+    homepageUrl: 'https://plaza.one/',
+    genre: 'Lo-Fi / Vaporwave',
+    country: 'Global',
+    bitrate: '128 kbps',
+    favicon: '',
+    isCustom: false,
+    isFavorite: false,
+    provider: 'Nightwave Plaza',
+    popularity: 87
+  },
+  {
+    id: 'xmas_181fm_classics',
+    name: '181.FM: Christmas Classics',
+    description: 'Timeless holiday standards, classic Christmas vocalists, and festive favorites streaming year-round',
+    streamUrl: 'https://listen.181fm.com/181-xtraditional_128k.mp3',
+    homepageUrl: 'https://www.181.fm/',
+    genre: 'Holiday / Classic Christmas',
+    country: 'USA',
+    bitrate: '128 kbps',
+    favicon: '',
+    isCustom: false,
+    isFavorite: false,
+    provider: '181.FM',
+    popularity: 88
+  },
+  {
+    id: 'soma_christmas_lounge',
+    name: 'SomaFM: Christmas Lounge',
+    description: 'Chilled holiday grooves, downtempo winter beats, and classic seasonal lounge tunes (seasonal)',
+    streamUrl: 'https://ice1.somafm.com/christmas-256-mp3',
+    homepageUrl: 'https://somafm.com/christmas/',
+    genre: 'Holiday / Christmas Lounge',
+    country: 'USA',
+    bitrate: '256 kbps',
+    favicon: '',
+    isCustom: false,
+    isFavorite: false,
+    provider: 'SomaFM',
+    popularity: 90
   }
 ];
 
@@ -1023,8 +1113,16 @@ export const DEPRECATED_STATIONS = {
     reason: 'Stream offline; replaced with Humm Radio'
   },
   bollywood_gaane: {
-    replacementId: 'bollywood_bangers',
-    reason: 'Stream offline; replaced with Bollywood Bangers'
+    replacementId: 'bollywood_2010s',
+    reason: "Stream offline; replaced with Bollywood 2010's"
+  },
+  bollywood_bangers: {
+    replacementId: 'bollywood_2010s',
+    reason: "Stream offline (ECONNREFUSED); replaced with Bollywood 2010's"
+  },
+  soma_left_coast_70s: {
+    replacementId: 'soma_seventies',
+    reason: 'Duplicate SomaFM Left Coast 70s entry; consolidated into soma_seventies'
   },
   bbc_radio_6: {
     replacementId: 'nts_radio_1',
@@ -1040,6 +1138,7 @@ export const HIGH_LEVEL_GENRES = [
   'College & University',
   'Electronic',
   'Folk & Roots',
+  'Holiday',
   'Jazz',
   'Kids & Family',
   'Lo-Fi',
@@ -1065,6 +1164,9 @@ export function getStationCategory(station) {
   const name = (station.name || '').toLowerCase();
   const desc = (station.description || '').toLowerCase();
 
+  if (g.includes('holiday') || g.includes('christmas') || g.includes('xmas') || name.includes('holiday') || name.includes('christmas') || name.includes('xmas')) {
+    return 'Holiday';
+  }
   if (g.includes('kids') || g.includes('child') || g.includes('lullaby') || g.includes('preschool') || g.includes('family') || name.includes('fun kids') || name.includes('for children') || name.includes('lullabies') || name.includes('covers')) {
     return 'Kids & Family';
   }
@@ -1127,7 +1229,20 @@ export function getStationFallbackArtwork(station = {}) {
   let iconSvg = '';
   let badgeText = 'RADIO';
 
-  if (genre.includes('kid') || genre.includes('child') || genre.includes('lullaby') || genre.includes('family') || name.includes('kids') || name.includes('junior')) {
+  if (genre.includes('holiday') || genre.includes('christmas') || genre.includes('xmas') || name.includes('holiday') || name.includes('christmas') || name.includes('xmas')) {
+    bgGradientStart = '#0284c7'; // Deep Sky / Cyan
+    bgGradientEnd = '#0f172a';   // Midnight Slate
+    badgeText = 'HOLIDAY';
+    iconSvg = `
+      <circle cx="96" cy="92" r="46" stroke="#38bdf8" stroke-width="2" fill="none" opacity="0.35"/>
+      <line x1="96" y1="50" x2="96" y2="134" stroke="#38bdf8" stroke-width="5" stroke-linecap="round"/>
+      <line x1="60" y1="71" x2="132" y2="113" stroke="#38bdf8" stroke-width="5" stroke-linecap="round"/>
+      <line x1="132" y1="71" x2="60" y2="113" stroke="#38bdf8" stroke-width="5" stroke-linecap="round"/>
+      <polyline points="86,60 96,70 106,60" fill="none" stroke="#e0f2fe" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+      <polyline points="86,124 96,114 106,124" fill="none" stroke="#e0f2fe" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+      <polygon points="96,76 101,87 113,88 104,96 106,108 96,102 86,108 88,96 79,88 91,87" fill="#fbbf24"/>
+    `;
+  } else if (genre.includes('kid') || genre.includes('child') || genre.includes('lullaby') || genre.includes('family') || name.includes('kids') || name.includes('junior')) {
     bgGradientStart = '#d97706'; // Warm Amber
     bgGradientEnd = '#92400e';   // Deep Amber
     badgeText = 'KIDS';

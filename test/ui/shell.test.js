@@ -688,6 +688,221 @@ test('Shell Hydration - automatically migrates saved bbc_radio_6 to nts_radio_1'
   assert.equal(savedRecord?.stationId, 'nts_radio_1', 'Must persist migrated stationId to DB');
 });
 
+test('Shell Hydration - migrates any DEPRECATED_STATIONS entry (e.g. mirchi_edge -> mixify_hindi) and persists playbackState', async () => {
+  let savedRecord = null;
+  const mockDb = {
+    async getPlaybackState() {
+      return {
+        isRadio: true,
+        stationId: 'mirchi_edge',
+        currentStation: {
+          id: 'mirchi_edge',
+          name: 'Mirchi Edge',
+          streamUrl: 'https://stale.example.com/mirchi.mp3'
+        },
+        volume: 0.75
+      };
+    },
+    async savePlaybackState(state) {
+      savedRecord = state;
+    },
+    async getAllTracks() {
+      return [];
+    },
+    async getStations() {
+      return [];
+    },
+    async saveStations() {}
+  };
+
+  const mockAudioEngine = {
+    isRadio: false,
+    isPlaying: true,
+    volume: 1.0,
+    muted: false,
+    currentStation: null,
+    currentTrack: null,
+    streamState: 'idle',
+    notifyState() {}
+  };
+
+  const replacementCatalog = [
+    {
+      id: 'mixify_hindi',
+      name: 'Mixify Hindi',
+      streamUrl: 'https://stream.example.org/mixify.mp3',
+      genre: 'Bollywood / Hindi',
+      bitrate: '128 kbps',
+      favicon: '',
+      description: 'Hindi hits',
+      country: 'India',
+      homepageUrl: 'https://mixify.in/',
+      provider: 'Mixify',
+      isCustom: false,
+      isFavorite: false
+    }
+  ];
+
+  const result = await hydratePlaybackState({
+    db: mockDb,
+    audioEngine: mockAudioEngine,
+    queueManager: { clear() {}, setQueue() {} },
+    stations: replacementCatalog
+  });
+
+  assert.equal(result.type, 'radio');
+  assert.equal(result.station.id, 'mixify_hindi', 'Must migrate mirchi_edge to mixify_hindi');
+  assert.equal(mockAudioEngine.currentStation.id, 'mixify_hindi');
+  assert.equal(savedRecord?.stationId, 'mixify_hindi', 'Must persist migrated stationId');
+  assert.equal(savedRecord?.currentStation?.id, 'mixify_hindi', 'Must persist migrated currentStation');
+});
+
+test('Shell Hydration - refreshes stale curated station streamUrl and metadata from catalog and persists playbackState', async () => {
+  let savedRecord = null;
+  const mockDb = {
+    async getPlaybackState() {
+      return {
+        isRadio: true,
+        stationId: 'rp_main',
+        currentStation: {
+          id: 'rp_main',
+          name: 'Radio Paradise Old',
+          streamUrl: 'https://stale.radioparadise.com/old.mp3',
+          genre: 'Eclectic',
+          favicon: 'https://stale.example.com/dead.png',
+          bitrate: '128 kbps',
+          description: 'Old desc',
+          country: 'USA',
+          homepageUrl: 'https://old.example.com/',
+          provider: 'RP',
+          isCustom: false,
+          isFavorite: true
+        },
+        volume: 0.9
+      };
+    },
+    async savePlaybackState(state) {
+      savedRecord = state;
+    },
+    async getAllTracks() {
+      return [];
+    },
+    async getStations() {
+      return [];
+    },
+    async saveStations() {}
+  };
+
+  const mockAudioEngine = {
+    isRadio: false,
+    isPlaying: true,
+    volume: 1.0,
+    muted: false,
+    currentStation: null,
+    currentTrack: null,
+    streamState: 'idle',
+    notifyState() {}
+  };
+
+  const freshCatalog = [
+    {
+      id: 'rp_main',
+      name: 'Radio Paradise (Main Mix)',
+      streamUrl: 'https://stream.radioparadise.com/mp3-320',
+      genre: 'Eclectic / Rock / World',
+      favicon: '',
+      bitrate: '320 kbps',
+      description: 'Listener-supported eclectic mix',
+      country: 'USA',
+      homepageUrl: 'https://radioparadise.com/',
+      provider: 'Radio Paradise',
+      isCustom: false,
+      isFavorite: false
+    }
+  ];
+
+  const result = await hydratePlaybackState({
+    db: mockDb,
+    audioEngine: mockAudioEngine,
+    queueManager: { clear() {}, setQueue() {} },
+    stations: freshCatalog
+  });
+
+  assert.equal(result.type, 'radio');
+  assert.equal(result.station.streamUrl, 'https://stream.radioparadise.com/mp3-320', 'Must refresh stale streamUrl');
+  assert.equal(result.station.name, 'Radio Paradise (Main Mix)', 'Must refresh stale name');
+  assert.equal(result.station.favicon, '', 'Must refresh cleared favicon');
+  assert.equal(result.station.bitrate, '320 kbps', 'Must refresh stale bitrate');
+  assert.equal(result.station.isFavorite, true, 'Must preserve saved isFavorite flag');
+  assert.equal(savedRecord?.currentStation?.streamUrl, 'https://stream.radioparadise.com/mp3-320', 'Must persist refreshed station');
+});
+
+test('Shell Hydration - preserves user custom station (isCustom: true) intact without overwriting', async () => {
+  let saveCalled = false;
+  const customStation = {
+    id: 'rp_main',
+    name: 'My Custom Override',
+    streamUrl: 'https://my-custom-stream.example.org/live',
+    genre: 'Custom',
+    isCustom: true,
+    isFavorite: true
+  };
+
+  const mockDb = {
+    async getPlaybackState() {
+      return {
+        isRadio: true,
+        stationId: customStation.id,
+        currentStation: customStation,
+        volume: 0.5
+      };
+    },
+    async savePlaybackState() {
+      saveCalled = true;
+    },
+    async getAllTracks() {
+      return [];
+    },
+    async getStations() {
+      return [];
+    },
+    async saveStations() {}
+  };
+
+  const mockAudioEngine = {
+    isRadio: false,
+    isPlaying: true,
+    volume: 1.0,
+    muted: false,
+    currentStation: null,
+    currentTrack: null,
+    streamState: 'idle',
+    notifyState() {}
+  };
+
+  const catalogWithSameId = [
+    {
+      id: 'rp_main',
+      name: 'Radio Paradise (Main Mix)',
+      streamUrl: 'https://stream.radioparadise.com/mp3-320',
+      isCustom: false
+    }
+  ];
+
+  const result = await hydratePlaybackState({
+    db: mockDb,
+    audioEngine: mockAudioEngine,
+    queueManager: { clear() {}, setQueue() {} },
+    stations: catalogWithSameId
+  });
+
+  assert.equal(result.type, 'radio');
+  assert.equal(result.station.streamUrl, 'https://my-custom-stream.example.org/live', 'Custom station streamUrl must be preserved');
+  assert.equal(result.station.name, 'My Custom Override', 'Custom station name must be preserved');
+  assert.equal(result.station.isCustom, true, 'isCustom must remain true');
+  assert.equal(saveCalled, false, 'Custom station must not trigger overwrite savePlaybackState');
+});
+
 test('Shell Module - src/main.js explicitly imports equalizer from ./player/equalizer.js', () => {
   const mainJsPath = path.join(ROOT_DIR, 'src/main.js');
   const code = fs.readFileSync(mainJsPath, 'utf8');

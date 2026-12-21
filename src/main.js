@@ -13,7 +13,7 @@ import { createBrowseSheet } from './ui/components/browse-sheet.js';
 import { createOverflowMenu } from './ui/components/overflow-menu.js';
 import { createToastHost, showToast } from './ui/components/toast.js';
 import { pickFolder, rescan } from './ui/library-source.js';
-import { loadStations, CURATED_STATIONS, toggleFavoriteStation } from './radio/stations.js';
+import { loadStations, CURATED_STATIONS, DEPRECATED_STATIONS, toggleFavoriteStation } from './radio/stations.js';
 import { createEqModal } from './ui/components/eq-modal.js';
 import { createReleaseNotesModal } from './ui/components/release-notes-modal.js';
 import { createFeedbackModal } from './ui/components/feedback-modal.js';
@@ -25,6 +25,18 @@ import { initTheme } from './ui/theme.js';
 
 let lastStation = null;
 let lastTrack = null;
+
+const STATION_REFRESH_FIELDS = [
+  'streamUrl',
+  'name',
+  'genre',
+  'favicon',
+  'bitrate',
+  'description',
+  'country',
+  'homepageUrl',
+  'provider'
+];
 
 /**
  * Hydrates audioEngine and queueManager on cold start from IndexedDB playbackState.
@@ -71,39 +83,72 @@ export async function hydratePlaybackState(deps = {}) {
   if (savedState?.isRadio) {
     let station = savedState.currentStation || null;
     const stationId = savedState.stationId || station?.id;
-    if (!station && stationId) {
-      let stations = [];
-      if (deps.stations) {
-        stations = deps.stations;
-      } else {
-        try {
-          stations = await loadStations(database);
-        } catch {
-          stations = CURATED_STATIONS;
-        }
+    let stations = [];
+    if (deps.stations) {
+      stations = deps.stations;
+    } else {
+      try {
+        stations = await loadStations(database);
+      } catch {
+        stations = CURATED_STATIONS;
       }
-      station = stations.find((s) => s.id === stationId) || { id: stationId, name: 'Radio Station' };
     }
 
-    // Automatic migration for decommissioned BBC 6 Music stream
-    if (station?.id === 'bbc_radio_6' || station?.streamUrl?.includes('bbc_6music') || stationId === 'bbc_radio_6') {
-      let stations = [];
-      if (deps.stations) {
-        stations = deps.stations;
-      } else {
-        try {
-          stations = await loadStations(database);
-        } catch {
-          stations = CURATED_STATIONS;
+    let needsSave = false;
+    let resolvedId = stationId;
+
+    if (!station?.isCustom) {
+      if (station?.streamUrl?.includes('bbc_6music')) {
+        resolvedId = 'nts_radio_1';
+      }
+      const visited = new Set();
+      let depth = 0;
+      while (
+        resolvedId &&
+        DEPRECATED_STATIONS?.[resolvedId]?.replacementId &&
+        !visited.has(resolvedId) &&
+        depth < 10
+      ) {
+        visited.add(resolvedId);
+        resolvedId = DEPRECATED_STATIONS[resolvedId].replacementId;
+        depth++;
+      }
+
+      const findCatalogStation = (id) =>
+        stations.find((s) => s.id === id) || CURATED_STATIONS.find((s) => s.id === id);
+
+      if (resolvedId && resolvedId !== stationId) {
+        const replacement = findCatalogStation(resolvedId);
+        if (replacement) {
+          station = {
+            ...replacement,
+            isFavorite: Boolean(station?.isFavorite ?? replacement.isFavorite)
+          };
+          needsSave = true;
         }
       }
-      const ntsStation = stations.find((s) => s.id === 'nts_radio_1') || CURATED_STATIONS.find((s) => s.id === 'nts_radio_1');
-      if (ntsStation) {
-        station = ntsStation;
-        if (database && typeof database.savePlaybackState === 'function') {
-          database.savePlaybackState({ ...savedState, stationId: ntsStation.id, currentStation: ntsStation }).catch(() => {});
+
+      if (!station && resolvedId) {
+        station = findCatalogStation(resolvedId) || { id: resolvedId, name: 'Radio Station' };
+      } else if (station && !station.isCustom) {
+        const catalogMatch = stations.find((s) => s.id === station.id);
+        if (catalogMatch) {
+          const isStale = STATION_REFRESH_FIELDS.some(
+            (field) => (station[field] ?? '') !== (catalogMatch[field] ?? '')
+          );
+          if (isStale) {
+            station = {
+              ...catalogMatch,
+              isFavorite: Boolean(station.isFavorite ?? catalogMatch.isFavorite)
+            };
+            needsSave = true;
+          }
         }
       }
+    }
+
+    if (needsSave && station && database && typeof database.savePlaybackState === 'function') {
+      database.savePlaybackState({ ...savedState, stationId: station.id, currentStation: station }).catch(() => {});
     }
 
     if (station) {

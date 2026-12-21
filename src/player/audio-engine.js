@@ -38,6 +38,8 @@ export class AudioEngine {
     this._savedDuration = 0;
     this._isStopped = false;
     this._userInitiatedPause = false;
+    this._attemptingWebAudioRadio = false;
+    this._tearingDownAudios = new Set();
     this._lastMediaSessionPlaybackState = null;
     this._onAudioCtxStateChange = null;
     this._onVisibilityChange = null;
@@ -99,7 +101,12 @@ export class AudioEngine {
       });
 
       audio.addEventListener('waiting', () => {
-        if (this.getActiveAudio() === audio && this.isRadio && this.isPlaying) {
+        if (
+          this.getActiveAudio() === audio &&
+          this.isRadio &&
+          this.isPlaying &&
+          this.streamState === 'playing'
+        ) {
           this.streamState = 'buffering';
           this.startDeadSocketTimer();
           this.notifyState();
@@ -147,9 +154,24 @@ export class AudioEngine {
 
       audio.addEventListener('error', () => {
         if (this.getActiveAudio() === audio) {
+          if (this._tearingDownAudios.has(audio)) {
+            return;
+          }
+          const docHref = typeof window !== 'undefined' ? window.location.href : '';
+          const hasAttrSrc = typeof audio.getAttribute === 'function' ? Boolean(audio.getAttribute('src')) : null;
+          const hasPropSrc = Boolean(audio.src && audio.src !== docHref);
+          const isEmptySrc =
+            (hasAttrSrc === false && !hasPropSrc) ||
+            (!hasPropSrc && this.streamState !== 'playing' && this.streamState !== 'buffering');
+          if (isEmptySrc) {
+            return;
+          }
           const err = audio.error;
           console.error(`[AudioEngine] ${idx === 2 ? 'Radio' : idx === 0 ? 'Player A' : 'Player B'} error (code ${err?.code}): ${err?.message}`);
           if (this.isRadio) {
+            if (this._attemptingWebAudioRadio && !this.isUsingRadioFallback && this.radioAudio) {
+              return;
+            }
             if (this.streamState === 'playing' || this.streamState === 'buffering') {
               this.reconnectRadioStream({ immediate: false });
             } else if (this.streamState === 'connecting') {
@@ -191,6 +213,21 @@ export class AudioEngine {
 
       audio.addEventListener('pause', () => {
         if (this.getActiveAudio() === audio) {
+          if (this._tearingDownAudios.has(audio)) {
+            return;
+          }
+          if (this.isRadio && (this.streamState === 'connecting' || this.streamState === 'reconnecting')) {
+            return;
+          }
+          const docHref = typeof window !== 'undefined' ? window.location.href : '';
+          if (
+            this.isRadio &&
+            typeof audio.getAttribute === 'function' &&
+            !audio.getAttribute('src') &&
+            (!audio.src || audio.src === docHref)
+          ) {
+            return;
+          }
           this.isPlaying = false;
           if (this.isRadio && this.streamState !== 'error') {
             this.streamState = 'idle';
@@ -405,6 +442,7 @@ export class AudioEngine {
     this.clearReconnectTimer();
 
     const currentGen = ++this.playbackGeneration;
+    this._attemptingWebAudioRadio = false;
     this.reconnectTimer = setTimeout(async () => {
       if (this.playbackGeneration !== currentGen || !this.isPlaying || !this.isRadio) return;
       const baseStreamUrl = this.currentStation.streamUrl || this.currentStation.url;
@@ -496,6 +534,31 @@ export class AudioEngine {
       this.webAudioInitialized = true;
     } catch (err) {
       console.error(`[AudioEngine] Web Audio initialization warning: ${err?.message}`);
+    }
+  }
+
+  /**
+   * Pause and clear an audio element while guarding against spurious teardown events.
+   * @param {HTMLAudioElement|null} audio
+   * @param {{ clearCrossOrigin?: boolean }} [options]
+   */
+  _teardownAudioElement(audio, { clearCrossOrigin = false } = {}) {
+    if (!audio) return;
+    this._tearingDownAudios.add(audio);
+    try {
+      try {
+        if (typeof audio.pause === 'function') audio.pause();
+      } catch (_) {}
+      audio.src = '';
+      if (typeof audio.removeAttribute === 'function') {
+        if (clearCrossOrigin) {
+          audio.removeAttribute('crossOrigin');
+        }
+        audio.removeAttribute('src');
+      }
+      if (typeof audio.load === 'function') audio.load();
+    } finally {
+      this._tearingDownAudios.delete(audio);
     }
   }
 
@@ -605,6 +668,7 @@ export class AudioEngine {
     this.clearAllRadioTimers();
     this.reconnectAttempts = 0;
     const currentGen = ++this.playbackGeneration;
+    this._attemptingWebAudioRadio = false;
 
     await this.initWebAudio();
     if (this.playbackGeneration !== currentGen) return;
@@ -618,16 +682,7 @@ export class AudioEngine {
     this.currentStation = null;
     this.currentTrack = track;
     this.isUsingRadioFallback = false;
-    if (this.radioAudio) {
-      try {
-        if (typeof this.radioAudio.pause === 'function') this.radioAudio.pause();
-      } catch (_) {}
-      if (typeof this.radioAudio.removeAttribute === 'function') {
-        this.radioAudio.removeAttribute('src');
-      }
-      this.radioAudio.src = '';
-      if (typeof this.radioAudio.load === 'function') this.radioAudio.load();
-    }
+    this._teardownAudioElement(this.radioAudio);
 
     // Trigger background audio unlock
     this.unlock();
@@ -799,6 +854,7 @@ export class AudioEngine {
     this.reconnectAttempts = 0;
     this.clearAllRadioTimers();
     const currentGen = ++this.playbackGeneration;
+    this._attemptingWebAudioRadio = false;
 
     this.isRadio = true;
     this.currentStation = station;
@@ -840,17 +896,8 @@ export class AudioEngine {
       this.currentObjectUrl = null;
     }
 
-    if (this.radioAudio) {
-      try {
-        if (typeof this.radioAudio.pause === 'function') this.radioAudio.pause();
-      } catch (_) {}
-      if (typeof this.radioAudio.removeAttribute === 'function') {
-        this.radioAudio.removeAttribute('src');
-      }
-      this.radioAudio.src = '';
-      if (typeof this.radioAudio.load === 'function') this.radioAudio.load();
-    }
     this.isUsingRadioFallback = false;
+    this._teardownAudioElement(this.radioAudio);
 
     await this.ensureAudioContextActive().catch(() => {});
     if (this.playbackGeneration !== gen) return;
@@ -874,13 +921,19 @@ export class AudioEngine {
       if (nextGain) nextGain.gain.value = 1;
       if (prevGain && prevGain !== nextGain) prevGain.gain.value = 0;
 
+      this._attemptingWebAudioRadio = true;
       try {
         const playPromise = nextAudio.play();
         if (playPromise !== undefined) {
           await playPromise;
         }
+        if (this.playbackGeneration === gen) {
+          this._attemptingWebAudioRadio = false;
+        }
         if (this.playbackGeneration !== gen) {
-          if (typeof nextAudio.pause === 'function') nextAudio.pause();
+          if (this.getActiveAudio() !== nextAudio && typeof nextAudio.pause === 'function') {
+            try { nextAudio.pause(); } catch (_) {}
+          }
           return;
         }
         if (prevAudio && prevAudio !== nextAudio && typeof prevAudio.pause === 'function') {
@@ -904,16 +957,15 @@ export class AudioEngine {
         }
         return;
       } catch (err) {
-        console.warn(`[AudioEngine] Web Audio radio playback failed, attempting direct fallback: ${err?.message}`);
-        try {
-          if (typeof nextAudio.pause === 'function') nextAudio.pause();
-        } catch (_) {}
-        if (typeof nextAudio.removeAttribute === 'function') {
-          nextAudio.removeAttribute('crossOrigin');
-          nextAudio.removeAttribute('src');
+        if (this.playbackGeneration === gen) {
+          this._attemptingWebAudioRadio = false;
         }
-        nextAudio.src = '';
-        if (typeof nextAudio.load === 'function') nextAudio.load();
+        if (this.playbackGeneration !== gen) return;
+        console.warn(`[AudioEngine] Web Audio radio playback failed, attempting direct fallback: ${err?.message}`);
+        if (this.radioAudio) {
+          this.isUsingRadioFallback = true;
+        }
+        this._teardownAudioElement(nextAudio, { clearCrossOrigin: true });
       }
     }
 
@@ -933,7 +985,6 @@ export class AudioEngine {
           await fallbackPromise;
         }
         if (this.playbackGeneration !== gen) {
-          if (typeof this.radioAudio.pause === 'function') this.radioAudio.pause();
           return;
         }
         if (prevAudio && prevAudio !== this.radioAudio && typeof prevAudio.pause === 'function') {
@@ -955,15 +1006,9 @@ export class AudioEngine {
         }
         return;
       } catch (fbErr) {
+        if (this.playbackGeneration !== gen) return;
         this.isUsingRadioFallback = false;
-        try {
-          if (typeof this.radioAudio.pause === 'function') this.radioAudio.pause();
-        } catch (_) {}
-        if (typeof this.radioAudio.removeAttribute === 'function') {
-          this.radioAudio.removeAttribute('src');
-        }
-        this.radioAudio.src = '';
-        if (typeof this.radioAudio.load === 'function') this.radioAudio.load();
+        this._teardownAudioElement(this.radioAudio);
 
         throw fbErr;
       }
@@ -1049,15 +1094,7 @@ export class AudioEngine {
     this.reconnectAttempts = 0;
     this.playbackGeneration++;
     [this.audioA, this.audioB, this.radioAudio].forEach((audio) => {
-      if (!audio) return;
-      try {
-        if (typeof audio.pause === 'function') audio.pause();
-      } catch (_) {}
-      if (typeof audio.removeAttribute === 'function') {
-        audio.removeAttribute('src');
-      }
-      audio.src = '';
-      if (typeof audio.load === 'function') audio.load();
+      this._teardownAudioElement(audio);
     });
     this.isUsingRadioFallback = false;
     this.isPlaying = false;

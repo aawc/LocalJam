@@ -132,7 +132,8 @@ test('Internet Radio Stations Suite', async (t) => {
     assert.ok(ids.includes('mit_wmbr'));
     assert.ok(ids.includes('the_current_mpr'));
     assert.ok(ids.includes('soma_indiepop'));
-    assert.ok(ids.includes('soma_left_coast_70s'));
+    assert.ok(ids.includes('soma_seventies'));
+    assert.ok(!ids.includes('soma_left_coast_70s'));
     assert.ok(ids.includes('soma_poptron'));
     assert.ok(ids.includes('dance_wave'));
     assert.ok(ids.includes('chillsky_lofi'));
@@ -149,7 +150,7 @@ test('Internet Radio Stations Suite', async (t) => {
     assert.equal(kalx.streamUrl, 'https://stream.kalx.berkeley.edu:8443/kalx-128.mp3');
 
     const theCurrent = CURATED_STATIONS.find((s) => s.id === 'the_current_mpr');
-    assert.equal(theCurrent.streamUrl, 'https://current.stream.publicradio.org/kcmp.mp3');
+    assert.equal(theCurrent.streamUrl, 'https://current.stream.publicradio.org/current.mp3');
 
     const poptron = CURATED_STATIONS.find((s) => s.id === 'soma_poptron');
     assert.equal(poptron.streamUrl, 'https://ice1.somafm.com/poptron-128-mp3');
@@ -512,7 +513,13 @@ test('Internet Radio Stations Suite', async (t) => {
     assert.equal(DEPRECATED_STATIONS.radio_city_hindi.replacementId, 'humm_radio');
 
     assert.ok(DEPRECATED_STATIONS.bollywood_gaane, 'bollywood_gaane must be marked deprecated');
-    assert.equal(DEPRECATED_STATIONS.bollywood_gaane.replacementId, 'bollywood_bangers');
+    assert.equal(DEPRECATED_STATIONS.bollywood_gaane.replacementId, 'bollywood_2010s');
+
+    assert.ok(DEPRECATED_STATIONS.bollywood_bangers, 'bollywood_bangers must be marked deprecated');
+    assert.equal(DEPRECATED_STATIONS.bollywood_bangers.replacementId, 'bollywood_2010s');
+
+    assert.ok(DEPRECATED_STATIONS.soma_left_coast_70s, 'soma_left_coast_70s must be marked deprecated');
+    assert.equal(DEPRECATED_STATIONS.soma_left_coast_70s.replacementId, 'soma_seventies');
 
     // BBC Radio 6
     assert.ok(DEPRECATED_STATIONS.bbc_radio_6, 'bbc_radio_6 must be marked deprecated');
@@ -593,8 +600,8 @@ test('Internet Radio Stations Suite', async (t) => {
     assert.ok(humm, 'humm_radio replacement must be present');
     assert.equal(humm.isFavorite, true, 'humm_radio must inherit isFavorite from radio_city_hindi');
 
-    const bangers = migrated.find((s) => s.id === 'bollywood_bangers');
-    assert.ok(bangers, 'bollywood_bangers replacement must be present');
+    const bollywood2010s = migrated.find((s) => s.id === 'bollywood_2010s');
+    assert.ok(bollywood2010s, 'bollywood_2010s replacement must be present');
 
     // Verify custom station was preserved intact
     const custom = migrated.find((s) => s.id === 'custom_user_stream_xyz');
@@ -649,6 +656,206 @@ test('Internet Radio Stations Suite', async (t) => {
     assert.equal(formatBitrate(-10), '128 kbps');
     assert.equal(formatBitrate(0), '128 kbps');
     assert.equal(formatBitrate(NaN), '128 kbps');
+  });
+
+  await t.test('Catalog has exact count of 73 stations with zero duplicate IDs or streamUrls', () => {
+    assert.equal(CURATED_STATIONS.length, 73, `Expected exactly 73 curated stations, got ${CURATED_STATIONS.length}`);
+    const ids = CURATED_STATIONS.map((s) => s.id);
+    assert.equal(new Set(ids).size, CURATED_STATIONS.length, 'Duplicate station IDs found in CURATED_STATIONS');
+    const urls = CURATED_STATIONS.map((s) => s.streamUrl);
+    assert.equal(new Set(urls).size, CURATED_STATIONS.length, 'Duplicate streamUrls found in CURATED_STATIONS');
+    assert.ok(!ids.includes('bollywood_bangers'), 'bollywood_bangers must be removed from CURATED_STATIONS');
+    assert.ok(!ids.includes('soma_left_coast_70s'), 'soma_left_coast_70s must be removed from CURATED_STATIONS');
+  });
+
+  await t.test('Includes bollywood_2010s, 5 new PASS_CORS stations, and 2 Christmas/Holiday stations', () => {
+    const expectedStations = [
+      {
+        id: 'bollywood_2010s',
+        name: "Bollywood 2010's",
+        streamUrl: 'https://drive.uber.radio/uber/bollywood2010s/icecast.audio',
+        bitrate: '128 kbps',
+        provider: 'Uber Radio',
+        popularity: 85,
+        category: 'Bollywood & Hindi'
+      },
+      {
+        id: 'nightride_fm',
+        name: 'Nightride FM',
+        streamUrl: 'https://stream.nightride.fm/nightride.mp3',
+        bitrate: '320 kbps',
+        provider: 'Nightride FM',
+        popularity: 89,
+        category: 'Electronic'
+      },
+      {
+        id: 'classic_fm_uk',
+        name: 'Classic FM (UK)',
+        streamUrl: 'https://media-ice.musicradio.com/ClassicFMMP3',
+        bitrate: '128 kbps',
+        provider: 'Global',
+        popularity: 91,
+        category: 'Classical'
+      },
+      {
+        id: 'wfuv_nyc',
+        name: 'WFUV 90.7 FM (New York)',
+        streamUrl: 'https://onair.wfuv.org/onair-hi',
+        bitrate: '128 kbps',
+        provider: 'Public Radio',
+        popularity: 86,
+        category: 'Rock'
+      },
+      {
+        id: 'tsf_jazz',
+        name: 'TSF Jazz (Paris)',
+        streamUrl: 'https://tsfjazz.ice.infomaniak.ch/tsfjazz-high.mp3',
+        bitrate: '128 kbps',
+        provider: 'TSF Jazz',
+        popularity: 88,
+        category: 'Jazz'
+      },
+      {
+        id: 'nightwave_plaza',
+        name: 'Nightwave Plaza',
+        streamUrl: 'https://radio.plaza.one/mp3',
+        bitrate: '128 kbps',
+        provider: 'Nightwave Plaza',
+        popularity: 87,
+        category: 'Lo-Fi'
+      },
+      {
+        id: 'xmas_181fm_classics',
+        name: '181.FM: Christmas Classics',
+        streamUrl: 'https://listen.181fm.com/181-xtraditional_128k.mp3',
+        bitrate: '128 kbps',
+        provider: '181.FM',
+        popularity: 88,
+        category: 'Holiday'
+      },
+      {
+        id: 'soma_christmas_lounge',
+        name: 'SomaFM: Christmas Lounge',
+        streamUrl: 'https://ice1.somafm.com/christmas-256-mp3',
+        bitrate: '256 kbps',
+        provider: 'SomaFM',
+        popularity: 90,
+        category: 'Holiday'
+      }
+    ];
+
+    for (const expected of expectedStations) {
+      const station = CURATED_STATIONS.find((s) => s.id === expected.id);
+      assert.ok(station, `Missing curated station ${expected.id}`);
+      assert.equal(station.name, expected.name);
+      assert.equal(station.streamUrl, expected.streamUrl);
+      assert.equal(station.bitrate, expected.bitrate);
+      assert.equal(station.provider, expected.provider);
+      assert.equal(station.popularity, expected.popularity);
+      assert.equal(station.isCustom, false);
+      assert.equal(station.isFavorite, false);
+      assert.equal(getStationCategory(station), expected.category);
+    }
+  });
+
+  await t.test('Holiday genre taxonomy and colorblind-safe HOLIDAY SVG artwork', () => {
+    const folkIdx = HIGH_LEVEL_GENRES.indexOf('Folk & Roots');
+    const holidayIdx = HIGH_LEVEL_GENRES.indexOf('Holiday');
+    const jazzIdx = HIGH_LEVEL_GENRES.indexOf('Jazz');
+    assert.ok(holidayIdx !== -1, 'HIGH_LEVEL_GENRES must include Holiday');
+    assert.equal(holidayIdx, folkIdx + 1, 'Holiday must be directly after Folk & Roots');
+    assert.equal(jazzIdx, holidayIdx + 1, 'Jazz must be directly after Holiday');
+
+    assert.equal(getStationCategory({ genre: 'Holiday / Classic Christmas', name: '181.FM: Christmas Classics' }), 'Holiday');
+    assert.equal(getStationCategory({ genre: 'Holiday / Christmas Lounge', name: 'SomaFM: Christmas Lounge' }), 'Holiday');
+    assert.equal(getStationCategory({ genre: 'Seasonal', name: 'Xmas Radio' }), 'Holiday');
+
+    const xmasArt = getStationFallbackArtwork({
+      genre: 'Holiday / Christmas Lounge',
+      name: 'SomaFM: Christmas Lounge'
+    });
+    assert.ok(xmasArt.startsWith('data:image/svg+xml;utf8,'));
+    const decoded = decodeURIComponent(xmasArt.slice('data:image/svg+xml;utf8,'.length));
+    assert.ok(decoded.includes('HOLIDAY'), 'Holiday fallback SVG must include HOLIDAY badge label');
+    assert.ok(decoded.includes('#0284c7') || decoded.includes('#38bdf8'), 'Holiday fallback SVG must use colorblind-safe cyan/sky colors');
+    assert.ok(decoded.includes('#fbbf24'), 'Holiday fallback SVG must use amber/gold accent');
+  });
+
+  await t.test('Clears 11 dead 404 favicons and corrects 5 mismatched bitrates', () => {
+    const clearedFaviconIds = [
+      'kusc_classical',
+      'king_classical',
+      'ohlone_kohl',
+      'princeton_wprb',
+      'dance_wave',
+      'chillsky_lofi',
+      'lofi_radio_chill',
+      'wamu_dc',
+      'weta_dc',
+      'wtop_dc',
+      'worldwide_fm'
+    ];
+    for (const id of clearedFaviconIds) {
+      const station = CURATED_STATIONS.find((s) => s.id === id);
+      assert.ok(station, `Missing station ${id}`);
+      assert.equal(station.favicon, '', `Expected empty favicon for ${id}, got ${station.favicon}`);
+    }
+
+    const expectedBitrates = {
+      nts_radio_1: '256 kbps',
+      king_classical: '256 kbps AAC',
+      kqed_fm: '32 kbps',
+      ohlone_kohl: '32 kbps AAC',
+      lofi_radio_chill: '192 kbps'
+    };
+    for (const [id, bitrate] of Object.entries(expectedBitrates)) {
+      const station = CURATED_STATIONS.find((s) => s.id === id);
+      assert.ok(station, `Missing station ${id}`);
+      assert.equal(station.bitrate, bitrate, `Expected bitrate ${bitrate} for ${id}, got ${station.bitrate}`);
+    }
+  });
+
+  await t.test('loadStations reconciles bollywood_bangers, bollywood_gaane, and soma_left_coast_70s preserving favorites and lastPlayedAt', async () => {
+    const db = new MockRadioDB();
+    await db.saveStations([
+      {
+        id: 'bollywood_bangers',
+        name: 'Bollywood Bangers',
+        streamUrl: 'https://mml2.prostream.se/listen/bollywood_bangers/radio.mp3',
+        isFavorite: true,
+        lastPlayedAt: 1730000001000
+      },
+      {
+        id: 'bollywood_gaane',
+        name: 'Bollywood Gaane Purane',
+        streamUrl: 'https://stream.zeno.fm/bollywoodgaane',
+        isFavorite: false,
+        lastPlayedAt: 1730000002000
+      },
+      {
+        id: 'soma_left_coast_70s',
+        name: 'SomaFM: Left Coast 70s',
+        streamUrl: 'https://ice1.somafm.com/seventies-128-mp3',
+        isFavorite: true,
+        lastPlayedAt: 1730000003000
+      }
+    ]);
+
+    const loaded = await loadStations(db);
+    assert.equal(loaded.length, CURATED_STATIONS.length);
+    assert.ok(!loaded.some((s) => s.id === 'bollywood_bangers'));
+    assert.ok(!loaded.some((s) => s.id === 'bollywood_gaane'));
+    assert.ok(!loaded.some((s) => s.id === 'soma_left_coast_70s'));
+
+    const bollywood2010s = loaded.find((s) => s.id === 'bollywood_2010s');
+    assert.ok(bollywood2010s);
+    assert.equal(bollywood2010s.isFavorite, true);
+    assert.equal(bollywood2010s.lastPlayedAt, 1730000002000);
+
+    const somaSeventies = loaded.find((s) => s.id === 'soma_seventies');
+    assert.ok(somaSeventies);
+    assert.equal(somaSeventies.isFavorite, true);
+    assert.equal(somaSeventies.lastPlayedAt, 1730000003000);
   });
 });
 
