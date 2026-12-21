@@ -80,7 +80,14 @@ const APP_SHELL_ASSETS = [
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(APP_SHELL_ASSETS);
+      const requests = APP_SHELL_ASSETS.map(
+        (asset) =>
+          new Request(
+            self.location && self.location.href ? new URL(asset, self.location.href).href : asset,
+            { cache: 'reload' }
+          )
+      );
+      return cache.addAll(requests);
     })
   );
 });

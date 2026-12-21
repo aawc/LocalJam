@@ -260,3 +260,74 @@ test('PWA - sw.js bypasses all cross-origin requests without intercepting', () =
   });
   assert.equal(sameOriginResponded, true, 'Same-origin app shell asset must be handled by event.respondWith');
 });
+
+test('PWA - sw.js precaches all APP_SHELL_ASSETS as Request objects with cache reload on install', async () => {
+  const swPath = path.join(ROOT_DIR, 'sw.js');
+  const content = fs.readFileSync(swPath, 'utf8');
+
+  const assetsMatch = content.match(/APP_SHELL_ASSETS = \[([\s\S]*?)\];/);
+  assert.ok(assetsMatch, 'Must match APP_SHELL_ASSETS array');
+  const assetList = eval(`[${assetsMatch[1]}]`);
+  assert.ok(assetList.includes('./src/utils/diagnostic-log.js'), 'APP_SHELL_ASSETS must include ./src/utils/diagnostic-log.js');
+
+  const listeners = {};
+  const mockSelf = {
+    location: {
+      origin: 'https://example.github.io',
+      href: 'https://example.github.io/LocalJam/sw.js'
+    },
+    addEventListener(type, fn) {
+      listeners[type] = fn;
+    },
+    clients: { claim: () => Promise.resolve() }
+  };
+
+  const addAllCalls = [];
+  const mockCaches = {
+    match: async () => undefined,
+    open: async (cacheName) => {
+      assert.equal(cacheName, 'localjam-v2026.09.051');
+      return {
+        addAll: async (items) => {
+          addAllCalls.push(items);
+        },
+        put: async () => {}
+      };
+    },
+    keys: async () => []
+  };
+
+  new Function('self', 'caches', 'fetch', content)(
+    mockSelf,
+    mockCaches,
+    async () => new Response('ok', { status: 200 })
+  );
+
+  assert.equal(typeof listeners.install, 'function', 'sw.js must register an install listener');
+
+  let waitUntilPromise = null;
+  listeners.install({
+    waitUntil(promise) {
+      waitUntilPromise = promise;
+    }
+  });
+  assert.ok(waitUntilPromise, 'install event must invoke event.waitUntil');
+  await waitUntilPromise;
+
+  assert.equal(addAllCalls.length, 1, 'cache.addAll must be called once during install');
+  const precacheRequests = addAllCalls[0];
+  assert.equal(precacheRequests.length, assetList.length, 'cache.addAll must receive all APP_SHELL_ASSETS');
+
+  for (let i = 0; i < assetList.length; i++) {
+    const item = precacheRequests[i];
+    assert.ok(item instanceof Request, `Precache entry ${i} (${assetList[i]}) must be a Request instance`);
+    assert.equal(item.cache, 'reload', `Precache Request for ${assetList[i]} must use cache: 'reload'`);
+    const expectedUrl = new URL(assetList[i], mockSelf.location.href).href;
+    assert.equal(item.url, expectedUrl, `Precache Request URL for ${assetList[i]} must resolve cleanly against SW location`);
+  }
+
+  assert.ok(
+    precacheRequests.some((req) => req.url === 'https://example.github.io/LocalJam/src/utils/diagnostic-log.js'),
+    'Precache requests must include resolved diagnostic-log.js URL'
+  );
+});
