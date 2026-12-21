@@ -76,9 +76,12 @@ Visual capture deferral (`[VISUAL CAPTURE: DEFERRED (HEADLESS ENVIRONMENT)]`) is
 
 ## Mandatory Commit Description Citation
 
-Any commit introducing or modifying visual UI elements must explicitly cite or link the before and after visual artifacts in the commit description using repository-relative paths:
-- Baseline (Before): `./docs/artifacts/visual/<feature>/<scope>-<state>-<viewport>-before.png`
-- Modified (After): `./docs/artifacts/visual/<feature>/<scope>-<state>-<viewport>-after.png`
+Every UI/visual-affecting commit description (and PR description, if applicable) must include dual-coded `[BEFORE]` and `[AFTER]` screenshot references using repository-relative paths:
+- `[BEFORE] ./docs/artifacts/visual/<feature>/<scope>-<state>-<viewport>-before.png`
+- `[AFTER] ./docs/artifacts/visual/<feature>/<scope>-<state>-<viewport>-after.png`
+- In PR or rendered Markdown descriptions, also include dual-coded Markdown image links (`![BEFORE: ...](...)` and `![AFTER: ...](...)`).
+
+For purely non-visual commits (with zero UI/visual changes), explicitly include a non-visual exemption line in the commit description (for example, `Visual verification: exempt (non-visual <scope> change)`) so omission is never silent.
 
 If visual capture was deferred strictly due to a sandbox forbidding child process spawning:
 - Explicitly record `[VISUAL CAPTURE: DEFERRED (HEADLESS ENVIRONMENT)]` in the commit description along with the specific technical rationale.
