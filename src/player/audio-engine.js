@@ -48,6 +48,9 @@ export class AudioEngine {
     this.onlineDebounceTimer = null;
     this.connectTimer = null;
     this._cancelConnectAttempt = null;
+    this.connectTraces = [];
+    this.maxConnectTraces = 4;
+    this.lastConnectError = null;
     this._deckGenerations = new WeakMap();
     this._teardownSeq = new WeakMap();
     this._teardownTimers = new Map();
@@ -97,7 +100,7 @@ export class AudioEngine {
   initAudioElements() {
     [this.audioA, this.audioB, this.radioAudio].forEach((audio, idx) => {
       if (!audio) return;
-      audio.preload = idx === 2 ? 'none' : 'metadata';
+      audio.preload = 'metadata';
       audio.playsInline = true;
       if (typeof audio.setAttribute === 'function') {
         audio.setAttribute('playsinline', '');
@@ -261,6 +264,7 @@ export class AudioEngine {
       audio.addEventListener('playing', () => {
         if (this.getActiveAudio() === audio) {
           this.isPlaying = true;
+          this.lastConnectError = null;
           if (this.isRadio) {
             this.streamState = 'playing';
             this.clearDeadSocketTimer();
@@ -741,6 +745,31 @@ export class AudioEngine {
   }
 
   /**
+   * Build a sanitized connect error summary for diagnostics and UI status rendering.
+   * @param {any} err
+   * @param {HTMLAudioElement|any} [audio=null]
+   * @returns {{ kind: 'timeout'|'media'|'network'|'aborted', name: string, message: string, timestamp: string }}
+   */
+  _buildConnectError(err, audio = null) {
+    const errName = err?.name || 'Error';
+    const errCode = audio?.error?.code ?? err?.code ?? null;
+    let kind = 'media';
+    if (errName === 'TimeoutError') {
+      kind = 'timeout';
+    } else if (errName === 'AbortError') {
+      kind = 'aborted';
+    } else if ((typeof navigator !== 'undefined' && navigator.onLine === false) || errCode === 2) {
+      kind = 'network';
+    }
+    return {
+      kind,
+      name: errName,
+      message: err?.message ? String(err.message) : String(err || 'Unknown connect error'),
+      timestamp: new Date().toISOString()
+    };
+  }
+
+  /**
    * Race `audio.play()` against a bounded connect timeout, DOM error events,
    * playing readiness signal, and external cancellation.
    * @param {HTMLAudioElement|any} audio
@@ -752,10 +781,93 @@ export class AudioEngine {
   _playWithConnectTimeout(audio, timeoutMs, gen, label) {
     this.cancelConnectAttempt();
 
+    const deck = audio === this.radioAudio
+      ? 'radioAudio'
+      : audio === this.audioA
+        ? 'A'
+        : audio === this.audioB
+          ? 'B'
+          : 'unknown';
+    const nowMs = () => (typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now());
+    const startedAt = nowMs();
+    const relMs = () => Math.max(0, Math.round(nowMs() - startedAt));
+
+    const trace = {
+      stage: label || '',
+      deck,
+      crossOrigin: audio?.crossOrigin ?? null,
+      preload: audio?.preload ?? null,
+      loadstartMs: null,
+      progressCount: 0,
+      firstProgressMs: null,
+      lastProgressMs: null,
+      suspendMs: null,
+      stalledMs: null,
+      waitingMs: null,
+      loadedmetadataMs: null,
+      loadeddataMs: null,
+      canplayMs: null,
+      playingMs: null,
+      errorMs: null,
+      elapsedMs: 0,
+      outcome: 'error',
+      errorCode: null,
+      errorMessage: null,
+      bufferedRanges: 0,
+      bufferedEndSec: null
+    };
+
+    const snapshotBuffered = () => {
+      let bufferedRanges = 0;
+      let bufferedEndSec = null;
+      try {
+        const buffered = audio?.buffered;
+        const len = typeof buffered?.length === 'number' && Number.isFinite(buffered.length) && buffered.length >= 0
+          ? Math.floor(buffered.length)
+          : 0;
+        bufferedRanges = len;
+        if (len > 0 && typeof buffered.end === 'function') {
+          const endVal = buffered.end(len - 1);
+          if (typeof endVal === 'number' && Number.isFinite(endVal)) {
+            bufferedEndSec = Number(endVal.toFixed(2));
+          }
+        }
+      } catch (_) {}
+      trace.bufferedRanges = bufferedRanges;
+      trace.bufferedEndSec = bufferedEndSec;
+    };
+
+    const recordTrace = (outcome, err = null) => {
+      trace.elapsedMs = relMs();
+      trace.outcome = outcome;
+      if (err) {
+        const code = audio?.error?.code ?? err?.code ?? null;
+        trace.errorCode = typeof code === 'number' ? code : null;
+        trace.errorMessage = err?.message ? String(err.message).slice(0, 200) : String(err).slice(0, 200);
+      }
+      snapshotBuffered();
+      this.connectTraces.push(trace);
+      const maxTraces = Number.isFinite(this.maxConnectTraces) && this.maxConnectTraces > 0
+        ? Math.floor(this.maxConnectTraces)
+        : 4;
+      while (this.connectTraces.length > maxTraces) {
+        this.connectTraces.shift();
+      }
+    };
+
     return new Promise((resolve, reject) => {
       let settled = false;
       const canListen = typeof audio?.addEventListener === 'function';
       const canUnlisten = typeof audio?.removeEventListener === 'function';
+      const attachedListeners = [];
+
+      const attach = (eventName, handler) => {
+        if (!canListen) return;
+        audio.addEventListener(eventName, handler);
+        attachedListeners.push([eventName, handler]);
+      };
 
       const cleanup = () => {
         this.clearConnectTimer();
@@ -763,14 +875,17 @@ export class AudioEngine {
           this._cancelConnectAttempt = null;
         }
         if (canUnlisten) {
-          audio.removeEventListener('error', onDomError);
-          audio.removeEventListener('playing', onPlaying);
+          for (const [eventName, handler] of attachedListeners) {
+            audio.removeEventListener(eventName, handler);
+          }
         }
+        attachedListeners.length = 0;
       };
 
       const settleResolve = () => {
         if (settled) return;
         settled = true;
+        recordTrace('playing');
         cleanup();
         resolve();
       };
@@ -778,6 +893,12 @@ export class AudioEngine {
       const settleReject = (err) => {
         if (settled) return;
         settled = true;
+        const outcome = err?.name === 'TimeoutError'
+          ? 'timeout'
+          : err?.name === 'AbortError'
+            ? 'aborted'
+            : 'error';
+        recordTrace(outcome, err);
         cleanup();
         reject(err);
       };
@@ -796,24 +917,57 @@ export class AudioEngine {
         if (!hasPropSrc && !hasAttrSrc) {
           return;
         }
+        if (trace.errorMs === null) {
+          trace.errorMs = relMs();
+        }
         const code = audio?.error?.code;
         const msg = audio?.error?.message || 'MEDIA_ELEMENT_ERROR';
         const err = new Error(`${label} media error (code ${code ?? 'unknown'}): ${msg}`);
+        if (code !== undefined && code !== null) {
+          err.code = code;
+        }
         settleReject(err);
       };
 
       const onPlaying = () => {
+        if (!settled && trace.playingMs === null) {
+          trace.playingMs = relMs();
+        }
         if (this.playbackGeneration === gen) {
           settleResolve();
         }
       };
 
+      const milestoneFields = {
+        loadstart: 'loadstartMs',
+        suspend: 'suspendMs',
+        stalled: 'stalledMs',
+        waiting: 'waitingMs',
+        loadedmetadata: 'loadedmetadataMs',
+        loadeddata: 'loadeddataMs',
+        canplay: 'canplayMs'
+      };
+
       this._cancelConnectAttempt = cancelAttempt;
 
-      if (canListen) {
-        audio.addEventListener('error', onDomError);
-        audio.addEventListener('playing', onPlaying);
+      for (const [eventName, field] of Object.entries(milestoneFields)) {
+        attach(eventName, () => {
+          if (!settled && trace[field] === null) {
+            trace[field] = relMs();
+          }
+        });
       }
+      attach('progress', () => {
+        if (settled) return;
+        const t = relMs();
+        trace.progressCount += 1;
+        if (trace.firstProgressMs === null) {
+          trace.firstProgressMs = t;
+        }
+        trace.lastProgressMs = t;
+      });
+      attach('error', onDomError);
+      attach('playing', onPlaying);
 
       if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
         this.connectTimer = setTimeout(() => {
@@ -956,6 +1110,7 @@ export class AudioEngine {
     const radioPrevAudio = wasRadio ? this.getActiveAudio() : null;
     this._isStopped = false;
     this._userInitiatedPause = false;
+    this.lastConnectError = null;
     this._savedTime = startPosition || 0;
     this.clearAllRadioTimers();
     this.reconnectAttempts = 0;
@@ -1132,6 +1287,7 @@ export class AudioEngine {
       }
 
       this.isPlaying = true;
+      this.lastConnectError = null;
       this.updateMediaSessionMetadata(track);
       this.notifyState();
 
@@ -1158,6 +1314,7 @@ export class AudioEngine {
 
     this._isStopped = false;
     this._userInitiatedPause = false;
+    this.lastConnectError = null;
     this.reconnectAttempts = 0;
     this.clearAllRadioTimers();
     const currentGen = ++this.playbackGeneration;
@@ -1174,6 +1331,7 @@ export class AudioEngine {
       await this.executeStreamPlayback(station, streamUrl, currentGen);
     } catch (fbErr) {
       if (this.playbackGeneration !== currentGen) return;
+      this.lastConnectError = this._buildConnectError(fbErr, this.radioAudio || this.getActiveAudio());
       this.isUsingRadioFallback = false;
       this.isPlaying = false;
       if (fbErr?.name !== 'AbortError') {
@@ -1258,6 +1416,7 @@ export class AudioEngine {
         this.isPlaying = true;
         this.streamState = 'playing';
         this.isUsingRadioFallback = false;
+        this.lastConnectError = null;
         this.clearDeadSocketTimer();
         this.clearReconnectTimer();
         this.reconnectAttempts = 0;
@@ -1274,6 +1433,7 @@ export class AudioEngine {
       } catch (err) {
         if (this.playbackGeneration === gen) {
           this._attemptingWebAudioRadio = false;
+          this.lastConnectError = this._buildConnectError(err, nextAudio);
         }
         if (this.playbackGeneration !== gen || err?.name === 'AbortError') {
           if (this._deckGenerations.get(nextAudio) === gen) {
@@ -1309,7 +1469,7 @@ export class AudioEngine {
         try {
           this.radioAudio.crossOrigin = null;
         } catch (_) {}
-        this.radioAudio.src = streamUrl;
+        this.radioAudio.src = this.getRetryStreamUrl(streamUrl);
         this.radioAudio.volume = this.muted ? 0 : this.volume;
         this._deckGenerations.set(this.radioAudio, gen);
         await this._playWithConnectTimeout(
@@ -1329,6 +1489,7 @@ export class AudioEngine {
         }
         this.isPlaying = true;
         this.streamState = 'playing';
+        this.lastConnectError = null;
         this.clearDeadSocketTimer();
         this.clearReconnectTimer();
         this.reconnectAttempts = 0;
@@ -1349,6 +1510,7 @@ export class AudioEngine {
           }
           return;
         }
+        this.lastConnectError = this._buildConnectError(fbErr, this.radioAudio);
         if (fbErr?.name !== 'AbortError') {
           recordDiagnosticError(fbErr, 'AudioEngine:directRadioFallback');
         }
