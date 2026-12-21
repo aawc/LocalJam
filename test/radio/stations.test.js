@@ -266,6 +266,7 @@ test('Internet Radio Stations Suite', async (t) => {
     const bbcWorld = CURATED_STATIONS.find((s) => s.id === 'bbc_world_service');
     assert.equal(bbcWorld.provider, 'BBC');
     assert.equal(bbcWorld.popularity, 96);
+    assert.equal(bbcWorld.bitrate, '56 kbps');
 
     // Verify none of the curated stations use bbc_radio_6 or decommissioned URLs
     for (const station of CURATED_STATIONS) {

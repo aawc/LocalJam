@@ -509,7 +509,7 @@ export const CURATED_STATIONS = [
     homepageUrl: 'https://www.bbc.co.uk/worldserviceradio',
     genre: 'News / English Talk',
     country: 'UK',
-    bitrate: '128 kbps',
+    bitrate: '56 kbps',
     favicon: 'https://www.bbc.co.uk/favicon.ico',
     isCustom: false,
     isFavorite: false,
