@@ -13,6 +13,7 @@ import {
   formatDiagnosticsJson,
   formatBytes,
   detectDisplayMode,
+  probeRadioStream,
   recordDiagnosticError,
   getDiagnosticErrors,
   clearDiagnosticErrors
@@ -393,6 +394,10 @@ describe('PWA Diagnostics & State Collector Suite', () => {
       networkState: 3,
       paused: true,
       crossOrigin: 'anonymous',
+      preload: null,
+      currentTime: null,
+      bufferedRanges: 0,
+      bufferedEndSec: null,
       errorCode: 4,
       errorMessage: 'E'.repeat(200)
     });
@@ -426,7 +431,8 @@ describe('PWA Diagnostics & State Collector Suite', () => {
     const summarySection = mdWithError.split('### Raw Diagnostic Payload')[0];
     assert.ok(summarySection.includes('### Summary Metrics'));
     assert.ok(summarySection.includes('| **Audio Pipeline** |'), 'Summary Metrics must contain Audio Pipeline row');
-    assert.ok(summarySection.includes('B'), 'Audio Pipeline row must display activePlayer');
+    assert.ok(summarySection.includes('Deck: radioAudio'), 'Audio Pipeline row must report Deck: radioAudio during fallback');
+    assert.ok(summarySection.includes('Last A/B Deck: B'), 'Audio Pipeline row must report Last A/B Deck during fallback');
     assert.ok(summarySection.includes('Yes'), 'Audio Pipeline row must display fallback status');
     assert.ok(summarySection.includes('readyState=1'));
     assert.ok(summarySection.includes('networkState=3'));
@@ -454,10 +460,380 @@ describe('PWA Diagnostics & State Collector Suite', () => {
     const mdNoError = formatDiagnosticsMarkdown(diagNoError);
     const summaryNoError = mdNoError.split('### Raw Diagnostic Payload')[0];
     assert.ok(summaryNoError.includes('| **Audio Pipeline** |'));
+    assert.ok(summaryNoError.includes('Deck: A'));
+    assert.ok(summaryNoError.includes('Radio Fallback: No'));
     assert.ok(summaryNoError.includes('readyState=4'));
     assert.ok(summaryNoError.includes('networkState=1'));
     assert.ok(summaryNoError.includes('paused=false'));
     assert.ok(summaryNoError.includes('crossOrigin=anonymous'));
     assert.equal(summaryNoError.includes('errorCode='), false, 'errorCode should be omitted when null');
+  });
+
+  it('captureDiagnostics sets audio.activeDeck to radioAudio during fallback and Markdown never prints Player: A for radioAudio', async () => {
+    const diagFallback = await captureDiagnostics({
+      db: null,
+      audioEngine: {
+        isRadio: true,
+        isPlaying: true,
+        isUsingRadioFallback: true,
+        activePlayer: 'A',
+        getActiveAudio: () => ({
+          readyState: 4,
+          networkState: 2,
+          paused: false,
+          crossOrigin: null,
+          preload: 'none',
+          currentTime: 12.345,
+          buffered: {
+            length: 2,
+            end: (idx) => (idx === 1 ? 45.6789 : 10)
+          }
+        })
+      }
+    });
+
+    assert.equal(diagFallback.audio.activeDeck, 'radioAudio');
+    assert.equal(diagFallback.audio.activePlayer, 'A');
+    assert.deepEqual(diagFallback.audio.activeAudio, {
+      readyState: 4,
+      networkState: 2,
+      paused: false,
+      crossOrigin: null,
+      preload: 'none',
+      currentTime: 12.35,
+      bufferedRanges: 2,
+      bufferedEndSec: 45.68,
+      errorCode: null,
+      errorMessage: null
+    });
+
+    const mdFallback = formatDiagnosticsMarkdown(diagFallback);
+    const pipelineRow = mdFallback
+      .split('\n')
+      .find((line) => line.includes('| **Audio Pipeline** |'));
+    assert.ok(pipelineRow, 'Audio Pipeline row must exist');
+    assert.ok(pipelineRow.includes('Deck: radioAudio'));
+    assert.ok(pipelineRow.includes('Last A/B Deck: A'));
+    assert.equal(pipelineRow.includes('Player: A'), false, 'Markdown must never print Player: A for radioAudio');
+
+    const diagDirect = await captureDiagnostics({
+      db: null,
+      audioEngine: {
+        isRadio: true,
+        isPlaying: true,
+        isUsingRadioFallback: false,
+        activePlayer: 'B'
+      }
+    });
+    assert.equal(diagDirect.audio.activeDeck, 'B');
+    assert.equal(diagDirect.audio.activePlayer, 'B');
+
+    const diagEmpty = await captureDiagnostics({ db: null, audioEngine: null });
+    assert.equal(diagEmpty.audio.activeDeck, null);
+  });
+
+  it('captureDiagnostics captures app.visibilityState and app.documentHidden safely in Node and when document is defined', async () => {
+    const prevDocument = globalThis.document;
+    try {
+      delete globalThis.document;
+      const diagNode = await captureDiagnostics({ db: null, audioEngine: null });
+      assert.equal(diagNode.app.visibilityState, 'unknown');
+      assert.equal(diagNode.app.documentHidden, false);
+
+      globalThis.document = { visibilityState: 'hidden', hidden: true };
+      const diagHidden = await captureDiagnostics({ db: null, audioEngine: null });
+      assert.equal(diagHidden.app.visibilityState, 'hidden');
+      assert.equal(diagHidden.app.documentHidden, true);
+
+      globalThis.document = { visibilityState: 'visible', hidden: false };
+      const diagVisible = await captureDiagnostics({ db: null, audioEngine: null });
+      assert.equal(diagVisible.app.visibilityState, 'visible');
+      assert.equal(diagVisible.app.documentHidden, false);
+    } finally {
+      if (prevDocument === undefined) {
+        delete globalThis.document;
+      } else {
+        globalThis.document = prevDocument;
+      }
+    }
+  });
+
+  it('captureDiagnostics and formatDiagnosticsMarkdown include audio.connectTraces and audio.lastConnectError before Raw Diagnostic Payload', async () => {
+    const mockTraces = [
+      {
+        stage: 'primary_cors',
+        deck: 'A',
+        crossOrigin: 'anonymous',
+        preload: 'none',
+        loadstartMs: 5,
+        progressCount: 0,
+        firstProgressMs: null,
+        lastProgressMs: null,
+        suspendMs: null,
+        stalledMs: null,
+        waitingMs: 120,
+        loadedmetadataMs: null,
+        loadeddataMs: null,
+        canplayMs: null,
+        playingMs: null,
+        errorMs: 8005,
+        elapsedMs: 8005,
+        outcome: 'timeout',
+        errorCode: null,
+        errorMessage: 'Stream connect timeout after 8000ms for https://radio.example.com/live?secret=token123',
+        bufferedRanges: 0,
+        bufferedEndSec: null,
+        src: 'https://radio.example.com/live?secret=token123'
+      },
+      {
+        stage: 'fallback_nocors',
+        deck: 'radioAudio',
+        crossOrigin: null,
+        preload: 'none',
+        loadstartMs: 4,
+        progressCount: 3,
+        firstProgressMs: 90,
+        lastProgressMs: 240,
+        suspendMs: null,
+        stalledMs: null,
+        waitingMs: 10,
+        loadedmetadataMs: 110,
+        loadeddataMs: 150,
+        canplayMs: 190,
+        playingMs: 210,
+        errorMs: null,
+        elapsedMs: 215,
+        outcome: 'playing',
+        errorCode: null,
+        errorMessage: null,
+        bufferedRanges: 1,
+        bufferedEndSec: 2.5
+      }
+    ];
+    const mockLastConnectError = {
+      kind: 'timeout',
+      name: 'TimeoutError',
+      message: 'Connect timed out on https://radio.example.com/live?auth=secret999',
+      timestamp: '2026-12-21T09:00:00.000Z'
+    };
+
+    const diag = await captureDiagnostics({
+      db: null,
+      audioEngine: {
+        isRadio: true,
+        isPlaying: true,
+        isUsingRadioFallback: true,
+        activePlayer: 'A',
+        connectTraces: mockTraces,
+        lastConnectError: mockLastConnectError
+      }
+    });
+
+    assert.equal(Array.isArray(diag.audio.connectTraces), true);
+    assert.equal(diag.audio.connectTraces.length, 2);
+    assert.equal(diag.audio.connectTraces[0].stage, 'primary_cors');
+    assert.equal(diag.audio.connectTraces[1].outcome, 'playing');
+    assert.equal('src' in diag.audio.connectTraces[0], false);
+    assert.deepEqual(diag.audio.lastConnectError, {
+      kind: 'timeout',
+      name: 'TimeoutError',
+      message: 'Connect timed out on https://radio.example.com/live',
+      timestamp: '2026-12-21T09:00:00.000Z'
+    });
+
+    const jsonStr = formatDiagnosticsJson(diag);
+    assert.equal(jsonStr.includes('secret=token123'), false);
+    assert.equal(jsonStr.includes('auth=secret999'), false);
+
+    const md = formatDiagnosticsMarkdown(diag);
+    const tracesIndex = md.indexOf('### Recent Radio Connect Traces');
+    const rawIndex = md.indexOf('### Raw Diagnostic Payload (JSON)');
+    assert.ok(tracesIndex !== -1, 'Markdown must include ### Recent Radio Connect Traces');
+    assert.ok(rawIndex !== -1, 'Markdown must include ### Raw Diagnostic Payload (JSON)');
+    assert.ok(tracesIndex < rawIndex, 'Connect traces section must precede Raw Diagnostic Payload');
+
+    const tracesSection = md.slice(tracesIndex, rawIndex);
+    assert.ok(tracesSection.includes('primary_cors'));
+    assert.ok(tracesSection.includes('fallback_nocors'));
+    assert.ok(tracesSection.includes('TimeoutError'));
+    assert.equal(tracesSection.includes('secret=token123'), false);
+    assert.equal(tracesSection.includes('auth=secret999'), false);
+  });
+
+  it('probeRadioStream probes cors, noCors, and rangeCors, cancels reader immediately, and strips sensitive data', async () => {
+    const calls = [];
+    const cancelCalls = [];
+    let readCalls = 0;
+
+    const makeBody = (bytes, label) => ({
+      getReader() {
+        return {
+          async read() {
+            readCalls += 1;
+            return { value: new Uint8Array(bytes), done: false };
+          },
+          async cancel() {
+            cancelCalls.push(label);
+          }
+        };
+      }
+    });
+
+    const fakeFetch = async (url, init = {}) => {
+      calls.push({ url, init });
+      if (init.mode === 'no-cors') {
+        return {
+          status: 0,
+          type: 'opaque',
+          headers: { get: () => null },
+          body: null
+        };
+      }
+      if (init.headers?.Range === 'bytes=0-') {
+        return {
+          status: 206,
+          type: 'cors',
+          headers: {
+            get: (k) => ({ 'content-type': 'audio/aac', 'cache-control': 'no-cache' }[k.toLowerCase()] ?? null)
+          },
+          body: makeBody([0x49, 0x44, 0x33, 0x04, 0x00, 0x01], 'rangeCors')
+        };
+      }
+      return {
+        status: 200,
+        type: 'cors',
+        headers: {
+          get: (k) => ({ 'content-type': 'audio/mpeg', 'cache-control': 'no-store' }[k.toLowerCase()] ?? null)
+        },
+        body: makeBody([0xff, 0xfb, 0x90, 0x64], 'cors')
+      };
+    };
+
+    const result = await probeRadioStream(
+      'https://stream.example.com/live.mp3?token=supersecret&user=alice',
+      { fetchImpl: fakeFetch, timeoutMs: 2000 }
+    );
+
+    assert.ok(result.probedAt);
+    assert.equal(calls.length, 3);
+    assert.equal(calls[0].init.method, 'GET');
+    assert.equal(calls[0].init.mode, 'cors');
+    assert.equal(calls[0].init.headers, undefined);
+    assert.equal(calls[1].init.method, 'GET');
+    assert.equal(calls[1].init.mode, 'no-cors');
+    assert.equal(calls[2].init.method, 'GET');
+    assert.equal(calls[2].init.mode, 'cors');
+    assert.equal(calls[2].init.headers.Range, 'bytes=0-');
+
+    assert.equal(result.cors.status, 200);
+    assert.equal(result.cors.type, 'cors');
+    assert.equal(result.cors.contentType, 'audio/mpeg');
+    assert.equal(result.cors.cacheControl, 'no-store');
+    assert.equal(typeof result.cors.ttfbMs, 'number');
+    assert.equal(result.cors.firstChunkBytes, 4);
+    assert.equal(typeof result.cors.firstChunkMs, 'number');
+    assert.equal(result.cors.errorName, null);
+    assert.equal(result.cors.errorMessage, null);
+
+    assert.equal(result.noCors.status, 0);
+    assert.equal(result.noCors.type, 'opaque');
+    assert.equal(result.noCors.contentType, null);
+    assert.equal(result.noCors.cacheControl, null);
+    assert.equal(result.noCors.firstChunkBytes, null);
+    assert.equal(result.noCors.firstChunkMs, null);
+    assert.equal(result.noCors.errorName, null);
+
+    assert.equal(result.rangeCors.status, 206);
+    assert.equal(result.rangeCors.type, 'cors');
+    assert.equal(result.rangeCors.contentType, 'audio/aac');
+    assert.equal(result.rangeCors.cacheControl, 'no-cache');
+    assert.equal(result.rangeCors.firstChunkBytes, 6);
+    assert.equal(result.rangeCors.errorName, null);
+
+    assert.equal(readCalls, 2);
+    assert.deepEqual(cancelCalls, ['cors', 'rangeCors']);
+
+    const serialized = JSON.stringify(result);
+    assert.equal(serialized.includes('supersecret'), false);
+    assert.equal(serialized.includes('alice'), false);
+    assert.equal(serialized.includes('Authorization'), false);
+    assert.equal(serialized.includes('ID3'), false);
+  });
+
+  it('probeRadioStream handles timeout abort cleanly and omits rangeCors when includeRangeProbe is false', async () => {
+    const modes = [];
+    const hangingFetch = (_url, init = {}) => {
+      modes.push(init.mode);
+      return new Promise((_resolve, reject) => {
+        if (init.signal) {
+          init.signal.addEventListener('abort', () => {
+            const err = new Error('The operation was aborted: https://stream.example.com/live?secret=abc');
+            err.name = 'AbortError';
+            reject(err);
+          }, { once: true });
+        }
+      });
+    };
+
+    const result = await probeRadioStream(
+      'https://stream.example.com/live?secret=abc',
+      { fetchImpl: hangingFetch, timeoutMs: 20, includeRangeProbe: false }
+    );
+
+    assert.deepEqual(modes, ['cors', 'no-cors']);
+    assert.equal(result.rangeCors, null);
+    assert.equal(result.cors.errorName, 'AbortError');
+    assert.equal(result.noCors.errorName, 'AbortError');
+    assert.equal(result.cors.status, null);
+    assert.equal(JSON.stringify(result).includes('secret=abc'), false);
+  });
+
+  it('formatDiagnosticsMarkdown renders data.radioProbe cleanly in Markdown and JSON', async () => {
+    const radioProbe = {
+      probedAt: '2026-12-21T09:05:00.000Z',
+      cors: {
+        status: 200,
+        type: 'cors',
+        contentType: 'audio/mpeg',
+        cacheControl: 'no-cache',
+        ttfbMs: 42,
+        firstChunkBytes: 512,
+        firstChunkMs: 55,
+        errorName: null,
+        errorMessage: null
+      },
+      noCors: {
+        status: 0,
+        type: 'opaque',
+        contentType: null,
+        cacheControl: null,
+        ttfbMs: 38,
+        firstChunkBytes: null,
+        firstChunkMs: null,
+        errorName: null,
+        errorMessage: null
+      },
+      rangeCors: null
+    };
+
+    const diag = await captureDiagnostics({
+      db: null,
+      audioEngine: null,
+      radioProbe
+    });
+
+    assert.deepEqual(diag.radioProbe, radioProbe);
+    const md = formatDiagnosticsMarkdown(diag);
+    const probeIdx = md.indexOf('### Radio Stream Probe');
+    const rawIdx = md.indexOf('### Raw Diagnostic Payload (JSON)');
+    assert.ok(probeIdx !== -1, 'Markdown must include ### Radio Stream Probe when radioProbe is present');
+    assert.ok(probeIdx < rawIdx, 'Radio Stream Probe section must precede Raw Diagnostic Payload');
+
+    const probeSection = md.slice(probeIdx, rawIdx);
+    assert.ok(probeSection.includes('200'));
+    assert.ok(probeSection.includes('audio/mpeg'));
+    assert.ok(probeSection.includes('opaque'));
+    assert.ok(probeSection.includes('512'));
+    assert.ok(JSON.parse(formatDiagnosticsJson(diag)).radioProbe);
   });
 });
