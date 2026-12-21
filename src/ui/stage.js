@@ -628,8 +628,9 @@ export function createStage(deps) {
     lastIsPlaying = isPlaying;
 
     // Transport button states
-    playBtn.textContent = isPlaying ? '⏸' : '▶';
-    playBtn.setAttribute('aria-label', isPlaying ? 'Pause' : 'Play');
+    const showPauseControl = isPlaying || (isRadio && (streamState === 'connecting' || streamState === 'reconnecting'));
+    playBtn.textContent = showPauseControl ? '⏸' : '▶';
+    playBtn.setAttribute('aria-label', showPauseControl ? 'Pause' : 'Play');
 
     const hasMedia = Boolean((isRadio && station) || (!isRadio && track));
     prevBtn.disabled = !hasMedia;

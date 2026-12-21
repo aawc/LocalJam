@@ -1450,4 +1450,87 @@ describe('Stage Viewport Component (L0)', () => {
 
     stage.destroy();
   });
+
+  it('renders Pause control for radio connecting/reconnecting states and Play for idle/error states when isPlaying is false', () => {
+    let registeredListener = null;
+    const mockStation = {
+      id: 'station-play-state',
+      name: 'SomaFM Groove Salad',
+      genre: 'Ambient',
+      country: 'US',
+      bitrate: '128'
+    };
+
+    const mockAudioEngine = {
+      isRadio: true,
+      isPlaying: false,
+      currentTrack: null,
+      currentStation: mockStation,
+      streamState: 'connecting',
+      subscribe: (listener) => {
+        registeredListener = listener;
+        listener({
+          isRadio: true,
+          isPlaying: false,
+          currentTrack: null,
+          currentStation: mockStation,
+          streamState: 'connecting',
+          volume: 0.8
+        });
+        return () => {};
+      },
+      setVolume: () => {},
+      togglePlay: () => {}
+    };
+
+    const stage = createStage({
+      audioEngine: mockAudioEngine,
+      onOpenBrowse: () => {},
+      onOpenOverflow: () => {},
+      onPickFolder: async () => true,
+      onToggleSource: async () => {},
+      onToast: () => {}
+    });
+
+    container.appendChild(stage.element);
+    const playBtn = stage.element.querySelector('.btn-stage-play');
+
+    assert.equal(playBtn.textContent, '⏸', 'connecting state must render pause glyph');
+    assert.equal(playBtn.getAttribute('aria-label'), 'Pause', 'connecting state must expose Pause aria-label');
+
+    registeredListener({
+      isRadio: true,
+      isPlaying: false,
+      currentTrack: null,
+      currentStation: mockStation,
+      streamState: 'reconnecting',
+      volume: 0.8
+    });
+    assert.equal(playBtn.textContent, '⏸', 'reconnecting state must render pause glyph');
+    assert.equal(playBtn.getAttribute('aria-label'), 'Pause', 'reconnecting state must expose Pause aria-label');
+
+    registeredListener({
+      isRadio: true,
+      isPlaying: false,
+      currentTrack: null,
+      currentStation: mockStation,
+      streamState: 'idle',
+      volume: 0.8
+    });
+    assert.equal(playBtn.textContent, '▶', 'idle state must render play glyph');
+    assert.equal(playBtn.getAttribute('aria-label'), 'Play', 'idle state must expose Play aria-label');
+
+    registeredListener({
+      isRadio: true,
+      isPlaying: false,
+      currentTrack: null,
+      currentStation: mockStation,
+      streamState: 'error',
+      volume: 0.8
+    });
+    assert.equal(playBtn.textContent, '▶', 'error state must render play glyph');
+    assert.equal(playBtn.getAttribute('aria-label'), 'Play', 'error state must expose Play aria-label');
+
+    stage.destroy();
+  });
 });
